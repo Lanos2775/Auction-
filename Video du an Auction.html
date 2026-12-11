@@ -1,0 +1,2174 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>Dự án Auction – Giải phẫu code thật</title>
+  <link href="https://fonts.googleapis.com/css2?family=Lora:wght@600;700&family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      width: 100%;
+      background: #1B1A18;
+      overflow: hidden;
+      font-family: "Be Vietnam Pro", system-ui, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    #stage-wrap {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at center, #2A2825 0%, #161513 100%);
+    }
+    canvas {
+      width: min(100vw, calc(100vh * 16 / 9));
+      aspect-ratio: 16 / 9;
+      display: block;
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+    }
+    #b {
+      position: fixed;
+      left: 50%;
+      bottom: 4px;
+      transform: translateX(-50%);
+      width: min(460px, 92vw);
+      height: 32px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 12px;
+      border-radius: 20px;
+      background: rgba(31, 30, 29, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(8px);
+      color: #FAF9F5;
+      font: 500 13px "JetBrains Mono", monospace;
+      transition: opacity .3s;
+      z-index: 30;
+    }
+    #b.h { opacity: 0; pointer-events: none; }
+    body.h { cursor: none; }
+    button {
+      background: none;
+      border: 0;
+      color: #FAF9F5;
+      cursor: pointer;
+      width: 28px;
+      height: 28px;
+      display: grid;
+      place-items: center;
+    }
+    button svg { width: 20px; height: 20px; }
+    #r {
+      flex: 1;
+      height: 10px;
+      border-radius: 6px;
+      background: #46433E;
+      cursor: pointer;
+      position: relative;
+      overflow: hidden;
+      touch-action: none;
+    }
+    #f {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      background: #D97757;
+      width: 0;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage-wrap">
+    <canvas id="v" width="1920" height="1080"></canvas>
+  </div>
+  <div id="b"><button id="p"></button><span id="tm"></span><div id="r"><i id="f"></i></div><button id="z"></button></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const cv = document.getElementById('v');
+  const x = cv.getContext('2d');
+
+  // Logical coordinate system: 960 x 540 scaled 2x -> crisp 1920 x 1080
+  const W = 960, H = 540;
+  const GROUND_Y = 444;
+  const STAGE_Y_OFF = 2;
+  const STAGE_W = 1140;
+  const TRANS_DUR = 1.85;
+
+  // Per-frame shared state for card gravity, pocket pull & hand-drawn connectors
+  let CURRENT_RENDER_STAGE = 0;
+  let FRAME_IMPACTS = [];
+  let FRAME_ACTIONS = [];
+  let CURRENT_CLAUDE = { sx: 180, sy: GROUND_Y, stage: 0 };
+
+  // Claude Editorial Color Tokens
+  const C = {
+    g: '#2E6F52', // Forest Sage
+    y: '#B87A14', // Warm Ochre
+    r: '#BF433C', // Editorial Crimson
+    b: '#2E5E8A', // Deep Slate Blue
+    o: '#D97757', // Signature Claude Terracotta
+    v: '#654D91', // Editorial Plum
+    p: '#232220', // Deep Warm Charcoal
+    n: '#6A6359', // Warm Stone
+    w: '#2B2926', // Crisp Ink
+    d: '#1B1A18'  // Deep Espresso Ink
+  };
+
+  // 100% Solid Opaque Editorial Card Themes
+  const CARD_THEMES = {
+    [C.g]: { bg: '#FFFEFA', border: '#2E6F52', shadow: '#D3CFC4', text: '#1B1A18' },
+    [C.b]: { bg: '#FFFEFA', border: '#2E5E8A', shadow: '#D3CFC4', text: '#1B1A18' },
+    [C.y]: { bg: '#FFFDF7', border: '#B87A14', shadow: '#D8D1C2', text: '#1B1A18' },
+    [C.r]: { bg: '#FFFEFA', border: '#BF433C', shadow: '#D5CDC4', text: '#1B1A18' },
+    [C.o]: { bg: '#FFFEFA', border: '#D97757', shadow: '#D8CFC4', text: '#1B1A18' },
+    [C.v]: { bg: '#FFFEFA', border: '#654D91', shadow: '#D3CFC4', text: '#1B1A18' },
+    [C.p]: { bg: '#232220', border: '#141312', shadow: '#C8C1B4', text: '#FAF9F5' },
+    [C.n]: { bg: '#F5F2EB', border: '#6A6359', shadow: '#D3CCC0', text: '#1B1A18' }
+  };
+
+  const FN = '"Be Vietnam Pro",system-ui,sans-serif';
+  const SERIF = '"Lora",Georgia,serif';
+  const MONO = '"JetBrains Mono",Consolas,monospace';
+
+  const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const easeOutCubic = t => 1 - Math.pow(1 - clamp(t), 3);
+  const easeInOutCubic = t => {
+    t = clamp(t);
+    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  };
+
+  // =========================================================================
+  // 1. SOFT EDITORIAL AUDIO ENGINE (WEB AUDIO API)
+  // =========================================================================
+  let audioCtx = null;
+  let lastTriggerKey = '';
+
+  function ensureAudio() {
+    try {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) audioCtx = new AC();
+      }
+      if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+    } catch (e) {}
+  }
+
+  function playSfx(type) {
+    if (!audioCtx || audioCtx.state !== 'running') return;
+    try {
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+
+      if (type === 'jump') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(320, now);
+        osc.frequency.exponentialRampToValueAtTime(560, now + 0.11);
+        gain.gain.setValueAtTime(0.035, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+        osc.start(now);
+        osc.stop(now + 0.13);
+      } else if (type === 'land') {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(175, now);
+        osc.frequency.exponentialRampToValueAtTime(90, now + 0.07);
+        gain.gain.setValueAtTime(0.03, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+        osc.start(now);
+        osc.stop(now + 0.09);
+      } else if (type === 'pipe') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(380, now);
+        osc.frequency.exponentialRampToValueAtTime(640, now + 0.18);
+        gain.gain.setValueAtTime(0.04, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+        osc.start(now);
+        osc.stop(now + 0.21);
+      }
+    } catch (e) {}
+  }
+
+  // =========================================================================
+  // 2. CARD GRAVITY PHYSICS
+  // =========================================================================
+  function getCardImpact(X, Y, w, h) {
+    let dx = 0, dy = 0, rot = 0;
+    for (let k = 0; k < FRAME_IMPACTS.length; k++) {
+      const imp = FRAME_IMPACTS[k];
+      if (imp.stage !== CURRENT_RENDER_STAGE) continue;
+      const iy = imp.y - STAGE_Y_OFF;
+      const s = imp.strength;
+      if (imp.stance === 'top' || imp.stance === 'sit') {
+        if (imp.x >= X - 16 && imp.x <= X + w + 16 && Math.abs(iy - Y) <= 20) {
+          dy += s * 8.5;
+          const lever = clamp((imp.x - (X + w / 2)) / (w / 2 || 1), -1, 1);
+          rot += lever * s * 0.045;
+        }
+      } else if (imp.stance === 'hang') {
+        if (imp.x >= X - 16 && imp.x <= X + w + 16 && Math.abs(iy - (Y + h)) <= 20) {
+          dy += s * 7.5;
+          const lever = clamp((imp.x - (X + w / 2)) / (w / 2 || 1), -1, 1);
+          rot += lever * s * 0.04;
+        }
+      } else if (imp.stance === 'wallL') {
+        if (Math.abs(imp.x - X) <= 22 && iy >= Y - 14 && iy <= Y + h + 14) {
+          dx += s * 5.5;
+          dy += s * 2.2;
+          rot += s * 0.03;
+        }
+      } else if (imp.stance === 'wallR') {
+        if (Math.abs(imp.x - (X + w)) <= 22 && iy >= Y - 14 && iy <= Y + h + 14) {
+          dx -= s * 5.5;
+          dy += s * 2.2;
+          rot -= s * 0.03;
+        }
+      }
+    }
+    return { dx, dy, rot };
+  }
+
+  // =========================================================================
+  // 3. CLAUDE EDITORIAL, ORTHOGONAL 90-DEG CONNECTORS & VISUAL PRIMITIVES
+  // =========================================================================
+  function T(s, X, Y, z = 20, col = C.d, al = 'center') {
+    const size = Math.round(z * 0.92);
+    x.font = `700 ${size}px ${FN}`;
+    x.textAlign = al;
+    x.textBaseline = 'middle';
+    x.fillStyle = col;
+    const L = String(s).split('\n');
+    L.forEach((l, i) => {
+      const yy = Y + (i - (L.length - 1) / 2) * size * 1.3;
+      x.fillText(l, X, yy);
+    });
+  }
+
+  function B(X, Y, w, h, col, s, a = 1, z = 19, tc, al = 'center') {
+    if (a <= 0) return;
+    const theme = CARD_THEMES[col] || { bg: '#FFFEFA', border: '#2B2926', shadow: '#D3CFC4', text: C.d };
+    const textCol = tc || theme.text;
+    const aa = clamp(a);
+    const imp = getCardImpact(X, Y, w, h);
+
+    let curCenterX = X + w / 2 + imp.dx;
+    let curCenterY = Y + h / 2 + imp.dy;
+    let scale = 1;
+    if (aa < 0.99) {
+      const easeMove = easeInOutCubic(aa);
+      scale = 0.16 + 0.84 * easeOutCubic(aa);
+      if (CURRENT_RENDER_STAGE === CURRENT_CLAUDE.stage) {
+        const startX = CURRENT_CLAUDE.sx;
+        const startY = CURRENT_CLAUDE.sy - 16 - STAGE_Y_OFF;
+        curCenterX = lerp(startX, X + w / 2, easeMove);
+        curCenterY = lerp(startY, Y + h / 2, easeMove) - Math.sin(aa * Math.PI) * 14;
+        FRAME_ACTIONS.push({ type: 'pull', x: curCenterX, y: curCenterY + STAGE_Y_OFF, u: aa });
+      } else {
+        curCenterY += (1 - easeMove) * 24;
+      }
+    }
+
+    x.save();
+    x.globalAlpha = 1;
+    x.translate(curCenterX, curCenterY);
+    x.rotate(imp.rot);
+    x.scale(scale, scale);
+    x.translate(-w / 2, -h / 2);
+
+    x.fillStyle = theme.shadow;
+    x.beginPath();
+    x.roundRect(3.5, 4, w, h, 4);
+    x.fill();
+
+    x.fillStyle = theme.bg;
+    x.beginPath();
+    x.roundRect(0, 0, w, h, 4);
+    x.fill();
+
+    x.lineWidth = 1.8;
+    x.strokeStyle = theme.border;
+    x.beginPath();
+    x.roundRect(0, 0, w, h, 4);
+    x.stroke();
+
+    if (s) T(s, al === 'left' ? 14 : w / 2, h / 2 + 1, z, textCol, al);
+    x.restore();
+  }
+
+  // Orthogonal 90-degree bent connector (zero diagonals, crisp diagrams)
+  function OLINK(pts, kind = 'nav', a = 1, col = C.w) {
+    if (a <= 0 || !pts || pts.length < 2) return;
+    const rawA = clamp(a);
+    const prog = easeInOutCubic(rawA);
+    const isDashed = kind === 'dash' || kind === 'implements';
+
+    let totalLen = 0;
+    const segLens = [];
+    for (let k = 0; k < pts.length - 1; k++) {
+      const len = Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]);
+      segLens.push(len);
+      totalLen += len;
+    }
+    const targetLen = totalLen * prog;
+
+    x.save();
+    x.strokeStyle = col;
+    x.fillStyle = col;
+    x.lineWidth = 2.1;
+    x.lineCap = 'round';
+    x.lineJoin = 'round';
+
+    x.setLineDash(isDashed ? [6, 5] : []);
+    x.beginPath();
+    x.moveTo(pts[0][0], pts[0][1]);
+    let acc = 0;
+    let tipX = pts[0][0], tipY = pts[0][1], tipG = 0;
+    for (let k = 0; k < segLens.length; k++) {
+      const len = segLens[k];
+      const aPt = pts[k], bPt = pts[k + 1];
+      if (acc + len <= targetLen || (k === segLens.length - 1 && prog >= 0.999)) {
+        x.lineTo(bPt[0], bPt[1]);
+        tipX = bPt[0];
+        tipY = bPt[1];
+        tipG = Math.atan2(bPt[1] - aPt[1], bPt[0] - aPt[0]);
+        acc += len;
+      } else if (acc < targetLen) {
+        const frac = len > 0 ? (targetLen - acc) / len : 0;
+        tipX = lerp(aPt[0], bPt[0], frac);
+        tipY = lerp(aPt[1], bPt[1], frac);
+        tipG = Math.atan2(bPt[1] - aPt[1], bPt[0] - aPt[0]);
+        x.lineTo(tipX, tipY);
+        break;
+      } else {
+        break;
+      }
+    }
+    x.stroke();
+    x.setLineDash([]);
+
+    if (kind === 'extends' || kind === 'implements') {
+      const hL = 12;
+      x.beginPath();
+      x.moveTo(tipX, tipY);
+      x.lineTo(tipX - hL * Math.cos(tipG - 0.45), tipY - hL * Math.sin(tipG - 0.45));
+      x.lineTo(tipX - hL * Math.cos(tipG + 0.45), tipY - hL * Math.sin(tipG + 0.45));
+      x.closePath();
+      x.fillStyle = '#FAF9F5';
+      x.fill();
+      x.stroke();
+    } else if (kind === 'nav' || kind === 'dash') {
+      const hL = 10;
+      x.beginPath();
+      x.moveTo(tipX - hL * Math.cos(tipG - 0.48), tipY - hL * Math.sin(tipG - 0.48));
+      x.lineTo(tipX, tipY);
+      x.lineTo(tipX - hL * Math.cos(tipG + 0.48), tipY - hL * Math.sin(tipG + 0.48));
+      x.stroke();
+    }
+
+    if (rawA > 0.01 && rawA < 0.99 && CURRENT_RENDER_STAGE === CURRENT_CLAUDE.stage) {
+      FRAME_ACTIONS.push({ type: 'draw', x: tipX, y: tipY + STAGE_Y_OFF, u: rawA });
+    }
+    x.restore();
+  }
+
+  const KW = new Set(
+    'class public private static final synchronized volatile new return if else for while try catch finally throws void int long boolean String true false null extends implements interface'.split(' ')
+  );
+
+  function K(X, Y, w, L, a = 1, col = C.o, z = 12.2, label = 'Java') {
+    if (a <= 0) return;
+    const aa = clamp(a);
+    const h = L.length * z * 1.44 + 28;
+    const imp = getCardImpact(X, Y, w, h);
+
+    const entU = clamp(aa / 0.36);
+    let curCenterX = X + w / 2 + imp.dx;
+    let curCenterY = Y + h / 2 + imp.dy;
+    let scale = 1;
+    if (entU < 0.99) {
+      const easeMove = easeInOutCubic(entU);
+      scale = 0.18 + 0.82 * easeOutCubic(entU);
+      if (CURRENT_RENDER_STAGE === CURRENT_CLAUDE.stage) {
+        const startX = CURRENT_CLAUDE.sx;
+        const startY = CURRENT_CLAUDE.sy - 16 - STAGE_Y_OFF;
+        curCenterX = lerp(startX, X + w / 2, easeMove);
+        curCenterY = lerp(startY, Y + h / 2, easeMove) - Math.sin(entU * Math.PI) * 14;
+        FRAME_ACTIONS.push({ type: 'pull', x: curCenterX, y: curCenterY + STAGE_Y_OFF, u: entU });
+      } else {
+        curCenterY += (1 - easeMove) * 24;
+      }
+    }
+
+    x.save();
+    x.globalAlpha = 1;
+    x.translate(curCenterX, curCenterY);
+    x.rotate(imp.rot);
+    x.scale(scale, scale);
+    x.translate(-w / 2, -h / 2);
+
+    x.fillStyle = '#C8C1B4';
+    x.beginPath();
+    x.roundRect(3.5, 4, w, h, 4);
+    x.fill();
+
+    x.fillStyle = '#232220';
+    x.beginPath();
+    x.roundRect(0, 0, w, h, 4);
+    x.fill();
+
+    x.save();
+    x.beginPath();
+    x.roundRect(0, 0, w, h, 4);
+    x.clip();
+    x.fillStyle = '#2F2D2A';
+    x.fillRect(0, 0, w, 21);
+    x.fillStyle = '#403D39';
+    x.fillRect(0, 21, w, 1.4);
+    x.restore();
+
+    x.fillStyle = col;
+    x.fillRect(9, 7, 6.5, 6.5);
+    x.font = `600 9.5px ${MONO}`;
+    x.fillStyle = '#B8B1A6';
+    x.textAlign = 'left';
+    x.textBaseline = 'middle';
+    x.fillText(label, 20, 11);
+
+    x.strokeStyle = '#141312';
+    x.lineWidth = 1.6;
+    x.beginPath();
+    x.roundRect(0, 0, w, h, 4);
+    x.stroke();
+
+    x.font = `400 ${z}px ${MONO}`;
+    x.textAlign = 'left';
+    x.textBaseline = 'middle';
+    const visCount = Math.ceil(L.length * aa);
+    L.slice(0, visCount).forEach((l, i) => {
+      const yy = 33 + i * z * 1.44;
+      if (l.trim().startsWith('//')) {
+        x.fillStyle = '#8C867B';
+        x.fillText(l, 12, yy);
+        return;
+      }
+      let cx = 12;
+      l.split(/(@\w+|\w+)/).forEach(tk => {
+        if (!tk) return;
+        x.fillStyle = tk.startsWith('@')
+          ? '#E9C46A'
+          : KW.has(tk)
+          ? '#E88D6E'
+          : /^[A-Z]/.test(tk)
+          ? '#7FC8F8'
+          : /^\d/.test(tk)
+          ? '#E9C46A'
+          : '#F2EFE9';
+        x.fillText(tk, cx, yy);
+        cx += x.measureText(tk).width;
+      });
+    });
+    x.restore();
+  }
+
+  function drawPacket(x1, y1, x2, y2, u, col, txt) {
+    const px = lerp(x1, x2, clamp(u));
+    const py = lerp(y1, y2, clamp(u));
+    x.save();
+    const w = Math.max(40, txt.length * 7.4 + 14);
+    x.fillStyle = col;
+    x.beginPath();
+    x.roundRect(px - w / 2, py - 10, w, 20, 4);
+    x.fill();
+    x.strokeStyle = C.d;
+    x.lineWidth = 1.4;
+    x.stroke();
+    T(txt, px, py + 0.5, 11, '#FFFEFA');
+    x.restore();
+  }
+
+  // =========================================================================
+  // 4. CÁC CẢNH — GIẢI PHẪU DỰ ÁN "ONLINE AUCTION SYSTEM" (UET), CODE THẬT BÊN CẠNH LỜI GIẢNG
+  // =========================================================================
+  const S = [];
+  function sc(t, c, d, mini) {
+    S.push({ idx: S.length, t, c, d, mini: mini || null });
+  }
+  function pk(x1, y1, x2, y2, u, col, txt) {
+    if (u > 0.001 && u < 0.999) drawPacket(x1, y1, x2, y2, u, col, txt);
+  }
+  const GY = GROUND_Y;
+  const SO = STAGE_Y_OFF;
+  const MOODS_POS = [[150, 'naruto'], [720, 'slide'], [330, 'flip'], [640, 'doublejump']];
+  function gpos(k) { const m = MOODS_POS[k % 4]; return { x: m[0], y: GY, st: 'ground', mv: m[1] }; }
+
+  // ---- Sơ đồ tổng thể thu nhỏ (luôn hiện ở góc phải-trên)
+  const MINI = [
+    { g: 'SHARED', x: 452, chips: [['sh.model', 'model'], ['sh.proto', 'record·DTO'], ['sh.enum', 'enum·event'], ['sh.contract', 'contract']] },
+    { g: 'SERVER', x: 614, chips: [['sv.net', 'socket'], ['sv.mgr', 'manager'], ['sv.store', 'lưu file'], ['sv.boot', 'boot·user']] },
+    { g: 'CLIENT', x: 776, chips: [['cl.ui', 'UI·FXML'], ['cl.svc', 'service'], ['cl.net', 'socket'], ['cl.sess', 'phiên·nav']] }
+  ];
+  function drawMini(sn) {
+    const m = sn.mini || { on: [], fr: [], to: [], step: '' };
+    x.save();
+    x.textBaseline = 'middle';
+    MINI.forEach(G => {
+      x.font = `800 8.5px ${FN}`;
+      x.fillStyle = '#8C867B';
+      x.textAlign = 'left';
+      x.fillText(G.g, G.x + 2, 9);
+      G.chips.forEach((c, k) => {
+        const cx = G.x + (k % 2) * 76, cy = 16 + Math.floor(k / 2) * 22;
+        const on = m.on.indexOf(c[0]) >= 0, fr = m.fr.indexOf(c[0]) >= 0, to = m.to.indexOf(c[0]) >= 0;
+        x.beginPath();
+        x.roundRect(cx, cy, 72, 18, 5);
+        x.fillStyle = on ? C.o : '#F3EFE6';
+        x.fill();
+        x.lineWidth = on ? 0 : 1.4;
+        x.strokeStyle = fr ? C.b : to ? C.g : '#D3CBBB';
+        if (fr || to) { x.lineWidth = 2; }
+        if (!on) x.stroke();
+        x.font = `700 9.5px ${FN}`;
+        x.textAlign = 'center';
+        x.fillStyle = on ? '#fff' : (fr ? C.b : to ? C.g : '#8C867B');
+        x.fillText(c[1], cx + 36, cy + 9.5);
+      });
+    });
+    // chú giải
+    x.font = `700 8.5px ${FN}`;
+    x.textAlign = 'left';
+    [['đang học', 0], ['nhận từ', 1], ['đẩy sang', 2]].forEach((l, k) => {
+      const lx = 452 + k * 78;
+      if (l[1] === 0) { x.fillStyle = C.o; x.beginPath(); x.roundRect(lx, 57, 9, 9, 2); x.fill(); }
+      else { x.strokeStyle = l[1] === 1 ? C.b : C.g; x.lineWidth = 2; x.beginPath(); x.roundRect(lx, 57, 9, 9, 2); x.stroke(); }
+      x.fillStyle = '#6A6359';
+      x.fillText(l[0], lx + 13, 62);
+    });
+    if (m.step) {
+      x.font = `800 10.5px ${FN}`; x.fillStyle = C.o; x.textAlign = 'right';
+      x.fillText('HÀNH TRÌNH · BƯỚC ' + m.step + '/12', 925, 62);
+    }
+    x.restore();
+  }
+  function drawMiniLegendText() {}
+
+  // ---- Tô màu cú pháp Java rất gọn
+  const JKW = new Set('abstract boolean break case catch class continue default do else enum extends final finally for if implements import instanceof int interface long new null package permits private protected public record return sealed static switch synchronized this throw throws try void volatile while true false var'.split(' '));
+  function tokenize(line) {
+    const out = [];
+    const re = /(\/\/.*$)|("(?:[^"\\]|\\.)*")|(@\w+)|(\b\d[\d_.]*[LlFfDd]?\b)|(\b[A-Za-z_]\w*\b)|(\s+)|(.)/g;
+    let m;
+    while ((m = re.exec(line))) {
+      let col = '#E8E2D6';
+      if (m[1]) col = '#8A8478';
+      else if (m[2]) col = '#9CC9A0';
+      else if (m[3]) col = '#D9B35F';
+      else if (m[4]) col = '#C9A6E8';
+      else if (m[5]) { if (JKW.has(m[5])) col = '#EE9A78'; else if (/^[A-Z]/.test(m[5])) col = '#8DB6E0'; }
+      out.push([m[0], col]);
+    }
+    return out;
+  }
+  function wrapTxt(s, w, maxL) {
+    const words = String(s).split(' ');
+    const L = [];
+    let cur = '';
+    words.forEach(wd => {
+      const nx = cur ? cur + ' ' + wd : wd;
+      if (x.measureText(nx).width > w && cur) { L.push(cur); cur = wd; } else cur = nx;
+    });
+    if (cur) L.push(cur);
+    if (L.length > maxL) { window.__OVER && window.__OVER.push('NOTE wrap>' + maxL + ' :: ' + s); }
+    return L.slice(0, maxL);
+  }
+  function drawCode(sd, a, p, i) {
+    const PX = 40, PY = 74, PW = 590, RH = 13.6, HDR = 22;
+    const rows = sd.rows, n = rows.length;
+    const PH = HDR + n * RH + 10;
+    const al = Math.min(1, a(0) * 1.5);
+    const cue = sd.cues[i];
+    x.save();
+    x.globalAlpha = al;
+    x.beginPath(); x.roundRect(PX, PY, PW, PH, 8); x.fillStyle = '#232220'; x.fill();
+    x.beginPath(); x.roundRect(PX, PY, PW, HDR, [8, 8, 0, 0]); x.fillStyle = '#34312D'; x.fill();
+    x.font = `600 9.5px ${MONO}`; x.textBaseline = 'middle'; x.textAlign = 'left';
+    x.fillStyle = '#CFC8BA';
+    x.fillText(cue.fp, PX + 10, PY + HDR / 2 + 0.5);
+    x.textAlign = 'right'; x.fillStyle = '#EE9A78';
+    x.fillText(cue.rg, PX + PW - 10, PY + HDR / 2 + 0.5);
+    const curSet = new Set(cue.hi);
+    x.font = `400 10.2px ${MONO}`;
+    const cw = x.measureText('M').width;
+    // dải tô past
+    for (let k = 0; k < i; k++) sd.cues[k].hi.forEach(r => { x.fillStyle = 'rgba(255,255,255,0.045)'; x.fillRect(PX, PY + HDR + 4 + r * RH, PW, RH); });
+    const ha = Math.min(1, a(i, 0.5) * 1.3);
+    rows.forEach((r, ri) => {
+      const ry = PY + HDR + 4 + ri * RH;
+      const cy = ry + RH / 2 + 0.5;
+      const hot = curSet.has(ri);
+      if (hot) {
+        x.fillStyle = `rgba(217,119,87,${0.30 * ha})`;
+        x.fillRect(PX, ry, PW, RH);
+        x.fillStyle = C.o; x.fillRect(PX, ry, 3, RH);
+      }
+      x.textAlign = 'left';
+      if (r.k === 'sep') {
+        x.font = `600 9.5px ${MONO}`; x.fillStyle = '#EE9A78'; x.globalAlpha = al * 0.9;
+        x.fillText('── ' + r.s + ' ──', PX + 10, cy);
+        x.globalAlpha = al; return;
+      }
+      if (r.k === 'gap') { x.font = `400 10.2px ${MONO}`; x.fillStyle = '#5E5A52'; x.fillText('⋯', PX + 40, cy); return; }
+      if (r.n) { x.font = `400 9.5px ${MONO}`; x.fillStyle = hot ? '#EEE' : '#6C675E'; x.textAlign = 'right';
+      x.fillText(String(r.n), PX + 32, cy); }
+      x.textAlign = 'left'; x.font = `400 10.2px ${MONO}`;
+      x.globalAlpha = al * (hot ? 1 : 0.55);
+      let tx = PX + 42;
+      tokenize(r.s).forEach(t => { x.fillStyle = t[1]; x.fillText(t[0], tx, cy); tx += cw * t[0].length; });
+      x.globalAlpha = al;
+    });
+    // huy hiệu số cue
+    for (let k = 0; k <= i; k++) {
+      const hi = sd.cues[k].hi;
+      if (!hi.length) continue;
+      const by = PY + HDR + 4 + hi[0] * RH + RH / 2 + 0.5;
+      x.beginPath(); x.arc(PX + PW - 13, by, 6.5, 0, 6.283);
+      x.fillStyle = k === i ? C.o : '#5C574E'; x.fill();
+      x.fillStyle = '#fff'; x.font = `800 8.5px ${FN}`; x.textAlign = 'center';
+      x.fillText(String(k + 1), PX + PW - 13, by + 0.5);
+    }
+    x.restore();
+    // cột ghi chú bên phải
+    const X0 = 646, W0 = 274;
+    sd.cues.forEach((c, k) => {
+      if (k > i) return;
+      const aa = k === i ? a(k, 0.6) : 1;
+      const yy = 74 + k * 54;
+      x.save(); x.globalAlpha = aa;
+      x.beginPath(); x.roundRect(X0, yy, W0, 50, 7); x.fillStyle = '#FFFFFF'; x.fill();
+      x.lineWidth = k === i ? 2 : 1.2; x.strokeStyle = k === i ? C.o : '#D8D1C2'; x.stroke();
+      x.beginPath(); x.arc(X0 + 15, yy + 15, 8, 0, 6.283); x.fillStyle = k === i ? C.o : '#9A9386'; x.fill();
+      x.fillStyle = '#fff'; x.font = `800 10px ${FN}`; x.textAlign = 'center'; x.textBaseline = 'middle';
+      x.fillText(String(k + 1), X0 + 15, yy + 15.5);
+      x.textAlign = 'left';
+      x.font = `800 11.5px ${FN}`; x.fillStyle = k === i ? C.o : C.w;
+      x.fillText(c.tt, X0 + 31, yy + 15);
+      x.font = `600 10.5px ${FN}`; x.fillStyle = C.n;
+      wrapTxt(c.tx, W0 - 22, 2).forEach((l, li) => x.fillText(l, X0 + 11, yy + 31 + li * 12.5));
+      x.restore();
+    });
+    // nhận từ / đẩy sang
+    const lk = (yy, tag, col, txt) => {
+      x.save(); x.globalAlpha = al;
+      x.beginPath(); x.roundRect(X0, yy, W0, 42, 7); x.fillStyle = '#FBF9F4'; x.fill();
+      x.lineWidth = 1.6; x.strokeStyle = col; x.setLineDash([4, 3]); x.stroke(); x.setLineDash([]);
+      x.textBaseline = 'middle'; x.textAlign = 'left';
+      x.font = `800 9px ${FN}`; x.fillStyle = col; x.fillText(tag, X0 + 10, yy + 9);
+      x.font = `600 10px ${FN}`; x.fillStyle = C.w;
+      wrapTxt(txt, W0 - 18, 2).forEach((l, li) => x.fillText(l, X0 + 10, yy + 22 + li * 11.5));
+      x.restore();
+    };
+    lk(292, '← NHẬN TỪ', C.b, sd.nhan);
+    lk(338, '→ ĐẨY SANG', C.g, sd.day);
+  }
+  function codeScene(k) {
+    const sd = CODES[k];
+    sc(sd.t, sd.cues.map((c, ci) => [c.say, c.mood, gpos(ci)]),
+      (a, p, i) => drawCode(sd, a, p, i), sd.mini);
+  }
+  const ALLCHIPS = ['sh.model','sh.proto','sh.enum','sh.contract','sv.net','sv.mgr','sv.store','sv.boot','cl.ui','cl.svc','cl.net','cl.sess'];
+  function sceneMap() {
+    sc('Bản đồ cả dự án', [
+      ["Trước khi đọc code, xem bản đồ này đã. Dự án chia làm ba phần, gần chín nghìn rưỡi dòng Java, năm màn hình. Cái sơ đồ nhỏ góc phải trên đi theo mày cả video. Ô cam là phần đang học. Viền xanh là nhận từ đâu. Viền lá là gửi đi đâu.", 'talk', gpos(0)],
+      ["Phần một: auction-shared. Chứa những thứ dùng chung: Item, User, Bid, AuctionSnapshot, các trạng thái, và các interface. Phần này không phụ thuộc ai. Server và client cùng dùng.", 'cocky', gpos(1)],
+      ["Phần hai: auction-server. ServerApp lắp mọi thứ lại. AuctionManager và Auction giữ luật đấu giá. AuctionNetworkServer nói chuyện qua mạng. Còn lại là user, tạo hàng, và lưu file. Server quyết định đúng sai, client chỉ xin.", 'judging', gpos(2)],
+      ["Phần ba: auction-client, dùng JavaFX. Controller và FXML là màn hình. Service gọi xuống tầng mạng. Client và server không gọi nhau trực tiếp, chỉ gửi JSON qua cổng 5000, mỗi dòng một thông điệp. Nhớ câu này khi bị hỏi.", 'roast', gpos(3)]
+    ], (a, p, i) => {
+      B(40, 76, 270, 26, C.o, 'auction-shared · dùng chung', a(0), 12);
+      B(345, 76, 270, 26, C.p, 'auction-server · xử lý thật', a(0), 12);
+      B(650, 76, 250, 26, C.b, 'auction-client · JavaFX', a(0), 12);
+      B(40, 108, 270, 60, C.o, 'model/: Item, Electronics, Art,\nVehicle, User, Bidder, Seller,\nAdmin, Bid, AuctionSnapshot', a(1), 11);
+      B(40, 174, 270, 60, C.o, 'protocol/ enums/ events/\nPlaceBidCommand · BidResult\nAuctionStatus · Role · AuctionEvent', a(1), 11);
+      B(40, 240, 270, 60, C.o, 'contracts/ validation/\nAuctionService · Repository\nItemCreationSpec · Checks', a(1), 11);
+      B(40, 306, 270, 38, C.g, 'Không phụ thuộc ai.\nServer và client cùng dùng.', a(1), 11);
+      B(345, 108, 270, 60, C.p, 'ServerApp (main, lắp ráp)\nnetworking/ AuctionNetworkServer\nsocket 5000 · scheduler 1 giây', a(2), 11);
+      B(345, 174, 270, 60, C.p, 'auction/ AuctionManager · Auction\nluật đặt giá · vòng đời\nsynchronized theo từng phiên', a(2), 11);
+      B(345, 240, 270, 60, C.p, 'user/ UserService · SessionRegistry\nUserPasswordStore · UserBanStore\nitem/ factory · Login/Register', a(2), 11);
+      B(345, 306, 270, 38, C.p, 'persistence/ ghi file ./data\nFileBackedRepository · atomic save', a(2), 11);
+      B(650, 108, 250, 60, C.b, 'controller/ + fxml/ (5 màn)\nLogin · List · Room\nCreateAuction · Admin', a(3), 11);
+      B(650, 174, 250, 60, C.b, 'service/ ClientServiceLocator\nSocket…Service hoặc Mock…Service\nCùng interface', a(3), 11);
+      B(650, 240, 250, 60, C.b, 'networking/ AuctionNetworkClient\nSocketClientManager\nluồng đọc · timeout', a(3), 11);
+      B(650, 306, 250, 38, C.b, 'session/ navigation/ util/\nUserSession · FxRequests', a(3), 11);
+      B(345, 350, 555, 28, C.v, 'TCP 127.0.0.1:5000 · NDJSON: mỗi dòng 1 JSON · REQUEST · RESPONSE · EVENT', a(3), 11.5);
+    }, { on: ALLCHIPS, fr: [], to: [], step: '' });
+  }
+
+  const JSTEPS = [
+    ['1 · CLIENT UI', 'AuctionRoom\nController\nonPlaceBid()', 'c'], ['2 · CLIENT UI', 'FxRequests\n.submit()\nsang luồng nền', 'c'],
+    ['3 · SERVICE', 'SocketAuction\nClientService\n.placeBid()', 'c'], ['4 · CLIENT NET', 'AuctionNetwork\nClient.request\n1 dòng JSON', 'c'],
+    ['5 · SERVER NET', 'handleRequest\nswitch(action)\nPLACE_BID', 's'], ['6 · SERVER NET', 'placeBid()\ntoken·role\nkhóa phiên', 's'],
+    ['7 · SERVER', 'AuctionManager\n.placeBid()\nadvanceLifecycle', 's'], ['8 · SERVER', 'Auction\n.placeBid()\nluật + version++', 's'],
+    ['9 · SERVER NET', 'broadcastBid\nEVENT + lưu file\nRESPONSE', 's'], ['10 · CLIENT NET', 'readMessages\nRESPONSE→future\nhết chờ', 'c'],
+    ['11 · CLIENT NET', 'processEvent\nbỏ cũ / resync\nversion', 'c'], ['12 · CLIENT UI', 'realtimeListener\nrunLater\nrefreshView', 'c']
+  ];
+  function sceneJourney() {
+    sc('Hành trình 1 cú bấm đặt giá', [
+      ["Cách học nhanh nhất là đi theo một lượt bấm Đặt giá, từ ngón tay tới màn hình người khác. Có mười hai bước. Góc phải trên ghi đang ở bước mấy. Hiểu chuỗi này là hiểu cả dự án.", 'talk', gpos(0)],
+      ["Bước một đến bốn ở client. Màn hình đọc số tiền, chuyển sang luồng nền, gọi service, rồi đóng gói thành một dòng JSON gửi đi. Xong phần của client.", 'cocky', gpos(1)],
+      ["Bước năm đến chín ở server. Nhận JSON, kiểm đăng nhập và quyền, khóa phiên, kiểm luật, ghi bid, tăng version, báo cho cả phòng và lưu file. Phần khó nhất nằm ở đây.", 'judging', gpos(2)],
+      ["Bước mười đến mười hai quay lại client. Câu trả lời về, tin realtime được lọc theo version, rồi cập nhật màn hình. Từ đây mỗi cảnh có code thật bên cạnh. Thầy chỉ vào đâu thì mày biết nó ở bước mấy.", 'roast', gpos(3)]
+    ], (a, p, i) => {
+      const act = k => i === 0 || (i === 1 && k < 4) || (i === 2 && k >= 4 && k < 9) || (i === 3 && k >= 9);
+      JSTEPS.forEach((s, k) => {
+        const cx = 40 + (k % 6) * 144, cy = 78 + Math.floor(k / 6) * 100;
+        const base = s[2] === 'c' ? C.b : C.v;
+        B(cx, cy, 140, 92, act(k) ? base : '#A39C8E', s[0] + '\n' + s[1], a(0), 11);
+      });
+      B(40, 284, 860, 40, C.o, 'Dây TCP nằm giữa bước 4 và 5. RESPONSE quay lại ở bước 10, EVENT realtime đi từ bước 9 tới 11.\nMàu xanh = client · màu tím = server', a(0), 11.5);
+      B(40, 332, 860, 44, C.g, 'Mỗi cảnh sau có sơ đồ nhỏ ở góc: ô cam đang học, viền xanh nhận từ đâu, viền lá đẩy sang đâu\nvà huy hiệu BƯỚC n/12 cho biết đang ở đoạn nào của hành trình', a(1), 11.5);
+    }, { on: ALLCHIPS, fr: [], to: [], step: '' });
+  }
+
+  const TBL = [
+    ['Singleton', 'AuctionManager:49 · NavigationManager:15 · UserSession:10'],
+    ['Factory (EnumMap)', 'ItemMasterFactory:18-23'],
+    ['Strategy + Locator', 'ClientServiceLocator:42-50'],
+    ['Abstract + đa hình', 'Item:17 · Item:93'],
+    ['Observer (server)', 'AuctionNetworkServer:681 · 808-810'],
+    ['Observer (client)', 'AuctionNetworkClient:603 · AuctionRoomController:223'],
+    ['Repository + RWLock', 'FileBackedRepository:28 · 32'],
+    ['Record · sealed', 'AuctionSnapshot:31 · ItemCreationSpec:15'],
+    ['synchronized theo phiên', 'AuctionManager:171 · Auction:147'],
+    ['ConcurrentHashMap', 'AuctionManager:52 · AuctionNetworkServer:84-86'],
+    ['ThreadPool 64 · scheduler 1s', 'AuctionNetworkServer:76 · 77 · 197'],
+    ['AtomicBoolean', 'AuctionNetworkServer:87 · AuctionNetworkClient:87'],
+    ['CompletableFuture', 'AuctionNetworkClient:464 · 763-765'],
+    ['FxRequests + runLater', 'FxRequests:18 · 52 · AuctionRoomController:225'],
+    ['Ghi file nguyên tử', 'FilePersistenceService:41-51'],
+    ['Whitelist khi nạp file', 'FilePersistenceService:103']
+  ];
+  function sceneTable() {
+    sc('Bảng tra: kỹ thuật nằm ở file nào', [
+      ["Cảnh tra cứu. Thầy chỉ vào chữ nào thì tra bảng này ra file và số dòng. Gồm các mẫu thiết kế: Singleton ở ba nơi, Factory, Service Locator, đa hình ở Item. Số sau dấu hai chấm là số dòng thật.", 'talk', gpos(0)],
+      ["Tiếp theo. Observer có hai kiểu: bên server là danh sách người xem rồi gửi tin, bên client là danh sách bộ nghe. Repository có khóa đọc ghi. Record và sealed interface là tính năng Java 17 nhóm dùng.", 'cocky', gpos(1)],
+      ["Nhóm đa luồng. Khóa theo từng phiên, ConcurrentHashMap là bảng dùng được nhiều luồng, nhóm 64 luồng, đồng hồ chạy mỗi giây, và cờ AtomicBoolean. Thầy thích hỏi phần này nhất, học kỹ.", 'judging', gpos(2)],
+      ["Cuối cùng. CompletableFuture dùng để ghép câu trả lời với lệnh. FxRequests với runLater đưa kết quả về màn hình. Ghi file bằng cách đổi tên. Đọc file có bộ lọc. Chụp bảng này mà ôn là đủ.", 'roast', gpos(3)]
+    ], (a, p, i) => {
+      TBL.forEach((r, k) => {
+        const col = k < 8 ? 0 : 1, row = k % 8;
+        const grp = col === 0 ? (row < 4 ? 0 : 1) : (row < 4 ? 2 : 3);
+        B(40 + col * 452, 76 + row * 38, 448, 34, col === 0 ? C.b : C.v, r[0] + '\n' + r[1], a(grp), 10.5);
+      });
+    }, { on: ALLCHIPS, fr: [], to: [], step: '' });
+  }
+
+  const DRL = [
+    ['Thầy chỉ vào:', 'synchronized (auction)', 'AuctionManager.java:171', 'Khóa theo từng phiên: hai bid cùng phiên xếp hàng, phiên khác chạy song song.\nTrong khóa: advanceLifecycle rồi placeBid, kiểm tra và ghi là một khối liền.\nKhông dùng khóa toàn cục vì một phiên bận sẽ chặn cả server.'],
+    ['Thầy chỉ vào:', 'version++', 'Auction.java:198', 'Mỗi lần phiên đổi, version tăng. Client so version: nhỏ hơn thì bỏ, nhảy cóc thì\ngetAuction tải lại snapshot (AuctionNetworkClient:584-596).\nRealtime đúng thứ tự mà không cần đồng hồ.'],
+    ['Thầy chỉ vào:', 'Platform.runLater', 'FxRequests.java:52', 'JavaFX chỉ cho đụng giao diện từ FX thread. Gọi mạng ở luồng nền (FxRequests),\nxong thì runLater đưa kết quả về FX thread.\nLàm ngược lại là đơ giao diện hoặc văng lỗi.'],
+    ['Thầy chỉ vào:', 'response.complete / requestId', 'AuctionNetworkClient.java:544', 'Mỗi REQUEST có requestId, lưu PendingRequest trong ConcurrentHashMap (dòng 70, 445).\nLuồng đọc nhận RESPONSE, ghép theo id, complete future, đánh thức luồng chờ ở dòng 464.\nNhiều request song song vẫn đúng. Quá timeout thì đóng kết nối.']
+  ];
+  function sceneDrill() {
+    sc('Thầy chỉ vào code: nói gì?', [
+      ["Phần sống còn. Thầy chỉ vào synchronized ở AuctionManager dòng 171 và hỏi để làm gì. Đáp: khóa theo từng phiên. Hai người bid cùng phiên thì xếp hàng. Phiên khác chạy song song. Trong khối khóa, kiểm tra và ghi nằm liền nhau.", 'shock', gpos(0)],
+      ["Thầy chỉ vào version ở Auction dòng 198. Đáp: mỗi thay đổi tăng version. Client so version để bỏ tin cũ. Nhảy cóc thì tải lại. Nhờ vậy realtime đúng thứ tự.", 'cocky', gpos(1)],
+      ["Thầy chỉ vào Platform.runLater ở FxRequests dòng 52. Đáp: JavaFX chỉ cho sửa màn hình từ luồng giao diện. Mạng chạy luồng nền, xong thì runLater đưa kết quả về. Làm ngược là đơ hoặc lỗi.", 'judging', gpos(2)],
+      ["Thầy chỉ vào complete ở AuctionNetworkClient dòng 544. Đáp: mỗi lệnh có requestId, lưu trong sổ chờ. Luồng đọc tìm theo mã, rồi đánh thức luồng đang chờ. Nhớ bốn câu này là qua phần đa luồng.", 'roast', gpos(3)]
+    ], (a, p, i) => {
+      DRL.forEach((d, k) => {
+        const yy = 78 + k * 75;
+        B(40, yy, 300, 68, k === i ? C.b : '#8C867B', d[0] + '\n' + d[1] + '\n' + d[2], a(k), 11.5);
+        B(352, yy, 548, 68, k === i ? C.g : '#8C867B', d[3], a(k), 10.5, undefined, 'left');
+      });
+    }, { on: ALLCHIPS, fr: [], to: [], step: '' });
+  }
+
+  // ===================== v3: tests, lỗ hổng, ôn phòng thủ, 15 phút code =====================
+  function qaScene(title, list, cues, mini) {
+    sc(title, cues.map((s, k) => [s[0], s[1], gpos(k)]), (a, p, i) => {
+      list.forEach((d, k) => {
+        const yy = 78 + k * 75;
+        B(40, yy, 300, 68, k === i ? C.b : '#8C867B', d[0] + '\n' + d[1] + '\n' + d[2], a(k), 11);
+        B(352, yy, 548, 68, k === i ? C.g : '#8C867B', d[3], a(k), 10.5, undefined, 'left');
+      });
+    }, mini || { on: ALLCHIPS, fr: [], to: [], step: '' });
+  }
+
+  const QA1 = [
+    ['Thầy hỏi:', 'Bốn tính chất OOP nằm ở đâu?', 'Item.java:17 · 93 · Electronics', 'Trừu tượng: Item là abstract, không ai new Item được.\nKế thừa: Electronics, Art, Vehicle extends Item. Đa hình: getCategory() abstract.\nĐóng gói: field private final, chỉ có getter, sai dữ liệu là ném lỗi ngay ở constructor.'],
+    ['Thầy hỏi:', 'Sao Bid, PlaceBidCommand là record?', 'Bid · PlaceBidCommand · BidResult', 'Record bất biến, tự có equals, hashCode, toString. Dữ liệu truyền giữa các tầng\nkhông được sửa giữa đường. Constructor gọn vẫn validate được\n(PlaceBidCommand kiểm null, số tiền dương).'],
+    ['Thầy hỏi:', 'Vì sao Factory? Thêm loại Book?', 'ItemMasterFactory:18-23', 'Chọn factory con theo category bằng EnumMap, nơi gọi không new trực tiếp.\nThêm Book: class Book extends Item, BookFactory, thêm vào enum, sealed\nItemCreationSpec và nhánh Book trong toItemMap ở server.'],
+    ['Thầy hỏi:', 'Singleton ở đâu? Rủi ro gì?', 'AuctionManager:49 · UserSession', 'AuctionManager, NavigationManager, UserSession, SocketAuthService đều Singleton.\nRủi ro: trạng thái toàn cục, khó test. Nhóm chữa bằng constructor\npackage-private nhận Clock để test tạo instance riêng.']
+  ];
+  const QA2 = [
+    ['Thầy hỏi:', 'Race condition ở đâu, chặn thế nào?', 'AuctionManager:171 · Auction:147', 'Hai người bid cùng lúc có thể cùng đọc giá cũ. Chặn bằng ba lớp: khóa theo\nauctionId ở ANS:710, synchronized(auction) ở manager:171, và Auction.placeBid\nlà synchronized method. Kiểm tra và ghi nằm trong cùng một khối.'],
+    ['Thầy hỏi:', 'Sao không một khóa toàn cục?', 'ThreadPool 64 · khóa từng phiên', 'Khóa toàn cục thì phiên A bận làm phiên B đứng chờ. Khóa theo phiên thì phiên khác\nchạy song song. Thêm pool 64 luồng: mỗi client một worker,\nclient chậm không chặn người khác.'],
+    ['Thầy hỏi:', 'Biết response nào của request nào?', 'AuctionNetworkClient:464', 'NDJSON: mỗi dòng một JSON. Mỗi REQUEST có requestId, client lưu\nPendingRequest (CompletableFuture) trong ConcurrentHashMap. Luồng đọc nhận\nRESPONSE, ghép theo id rồi complete future.'],
+    ['Thầy hỏi:', 'Event mất hoặc đảo thứ tự thì sao?', 'AuctionNetworkClient:584-596', 'Mỗi snapshot có version tăng dần. Client: version nhỏ hơn hoặc bằng thì bỏ,\nnhảy cóc thì gọi GET_AUCTION tải lại. Server cũng lọc ở publishedVersions\nnên không phát event cũ.']
+  ];
+  const QA3 = [
+    ['Thầy hỏi:', 'Lưu dữ liệu thế nào? Mất điện?', 'FilePersistenceService:41-51', 'Ghi ra file tạm rồi ATOMIC_MOVE đè file thật, nên crash giữa chừng không hỏng file cũ.\nNạp file có ObjectInputFilter whitelist, file hỏng đổi tên .corrupt.\nHạn chế: mỗi lần đổi ghi cả file, không scale.'],
+    ['Thầy hỏi:', 'Test gì? Test đa luồng sao?', '369 test · TestSupport', 'Theo surefire trong zip: 369 test chạy, 0 lỗi. Test đồng thời dùng\nrunConcurrently với CountDownLatch cho mọi luồng xuất phát cùng lúc.\nClock giả cho thời gian, có test hai client thật qua socket.'],
+    ['Thầy hỏi:', 'Điểm yếu bảo mật?', 'UserPasswordStore:123', 'Mật khẩu băm SHA-256 không salt, nhanh nên dễ dò. TCP rõ chữ, không TLS.\nToken không hết hạn. Mật khẩu demo mặc định. Nên nói: biết, và\nhướng sửa là bcrypt hoặc argon2, TLS, token có hạn.'],
+    ['Thầy hỏi:', 'Làm lại thì cải thiện gì?', 'Hạn chế & hướng phát triển', 'Dùng CSDL thay file, WebSocket hoặc TLS, tách DTO khỏi model, cấu hình hóa\nhằng số, lưu cả lệnh auto-bid (hiện mất khi khởi động lại server),\nvà thêm network action cho hủy phiên, thanh toán.']
+  ];
+  const QA4 = [
+    ['Thầy hỏi:', 'Anti-sniping nằm đâu, tham số?', 'Auction.java:30-31 · 205-210', 'Bid trong 30 giây cuối thì endAt cộng 30 giây. Hàm applyAntiSniping gọi ngay sau\nmỗi bid hợp lệ (dòng 200). Hằng số hard-code, và gia hạn không\ngiới hạn số lần, nên tự khai trước.'],
+    ['Thầy hỏi:', 'Auto-bid dùng cấu trúc gì?', 'Auction.java:49 · 52-57 · 234-241', 'PriorityQueue của record AutoBidOrder implements Comparable: max cao hơn lên trước,\nbằng nhau thì sequence nhỏ hơn. Lấy lệnh mạnh nhất O(log n). Có thêm map theo\nbidder để ghi đè lệnh cũ.'],
+    ['Thầy hỏi:', 'Một tài khoản một phiên làm sao?', 'SessionRegistry.java:16-23', 'userSessions.putIfAbsent(userId, token): đã có thì ném lỗi đang đăng nhập ở nơi khác.\nĐóng kết nối thì removeConnection gọi logoutHandler, xóa cả hai map\nnên đăng nhập lại được.'],
+    ['Thầy hỏi:', 'Cấm người dùng có hiệu lực ngay?', 'ServerApp.java:130-143', 'Có: banStore.ban rồi invalidateUserSession lấy token cũ, disconnectToken đóng kết nối.\nĐăng nhập lại bị chặn ở dòng 79 vì banStore.isBanned. Không cấm được\nadmin hoặc chính mình.']
+  ];
+
+  function sceneQA1() {
+    qaScene('Ôn 1: OOP & thiết kế', QA1, [
+      ["Bắt đầu phần ôn phòng thủ. Tao đóng vai thầy, mày trả lời. Câu mở màn: bốn tính chất OOP nằm ở đâu? Đáp bằng Item: abstract là trừu tượng, lớp con là kế thừa, getCategory là đa hình, private final là đóng gói.", 'shock'],
+      ["Câu hai: sao Bid với PlaceBidCommand là record? Vì record tạo xong không sửa được. Dữ liệu đi qua nhiều tầng không bị sửa giữa đường. Mà constructor vẫn kiểm tra được dữ liệu.", 'cocky'],
+      ["Câu ba: Factory để làm gì? Thêm loại Book thì sửa đâu? ItemMasterFactory chọn nhà máy theo loại hàng. Thêm Book là thêm class, thêm nhà máy, thêm vào enum, vào sealed spec, và vào toItemMap bên server.", 'judging'],
+      ["Câu bốn: Singleton ở đâu, có rủi ro gì? Có ba bốn chỗ. Rủi ro là dùng chung toàn cục nên khó test. Nhóm chữa bằng constructor nhận đồng hồ vào. Nói được rủi ro là thầy gật đầu.", 'roast']
+    ]);
+  }
+  function sceneQA2() {
+    qaScene('Ôn 2: đa luồng & mạng', QA2, [
+      ["Phần đa luồng, thầy khoái nhất. Hai người bid cùng lúc có thể cùng đọc giá cũ. Chặn bằng ba lớp khóa: khóa theo mã phiên, synchronized ở manager, và synchronized ở Auction.placeBid. Kiểm tra và ghi nằm chung một khối.", 'shock'],
+      ["Sao không dùng một khóa chung cho tất cả? Vì phiên A bận thì phiên B phải chờ vô lý. Khóa riêng từng phiên thì các phiên chạy song song. Thêm nhóm 64 luồng để client chậm không chặn ai.", 'cocky'],
+      ["Làm sao biết câu trả lời nào của lệnh nào? Mỗi lệnh có một requestId. Client giữ sổ các lệnh đang chờ. Luồng đọc nhận câu trả lời, tìm theo mã, rồi đánh thức lệnh đó.", 'judging'],
+      ["Tin mất hoặc tới sai thứ tự thì sao? Mỗi ảnh chụp có version tăng dần. Version nhỏ hơn thì bỏ. Nhảy cóc thì tải lại. Server cũng lọc, không phát tin cũ.", 'roast']
+    ]);
+  }
+  function sceneQA3() {
+    qaScene('Ôn 3: lưu trữ & hạn chế', QA3, [
+      ["Lưu dữ liệu thế nào, mất điện thì sao? Ghi ra file tạm rồi đổi tên thành file chính. Nên không bao giờ có file ghi dở. Đọc file có bộ lọc, file hỏng đổi tên thành corrupt. Hạn chế: mỗi lần đổi là ghi cả file.", 'talk'],
+      ["Có test gì? Báo cáo surefire trong zip ghi ba trăm sáu mươi chín test chạy, không lỗi. Test nhiều luồng cho mọi luồng xuất phát cùng lúc. Đồng hồ giả thay cho thời gian thật. Có cả test hai client thật qua mạng.", 'cocky'],
+      ["Điểm yếu bảo mật. Mật khẩu băm SHA-256 không thêm muối nên dễ dò. Đường truyền không mã hóa. Token không hết hạn. Đừng giấu, nói thẳng là biết, và hướng sửa là bcrypt, TLS, token có hạn.", 'judging'],
+      ["Làm lại thì cải thiện gì? Dùng cơ sở dữ liệu thay file. Mã hóa đường truyền. Đưa các con số ra file cấu hình. Lưu cả lệnh auto-bid vì hiện tắt server là mất. Và thêm lệnh hủy phiên, thanh toán.", 'roast']
+    ]);
+  }
+  function sceneQA4() {
+    qaScene('Ôn 4: tính năng mới', QA4, [
+      ["Bản cuối có bốn thứ mới thầy sẽ soi. Một: anti-sniping. Bid trong 30 giây cuối thì cộng thêm 30 giây. Số này ghi cứng trong code và không giới hạn số lần. Tự khai trước.", 'talk'],
+      ["Hai: auto-bid dùng cấu trúc gì? Hàng đợi ưu tiên. Giá tối đa cao hơn đứng trước. Bằng nhau thì ai đăng ký trước đứng trước. Có thêm một bảng để ghi đè lệnh cũ.", 'cocky'],
+      ["Ba: một tài khoản chỉ một phiên đăng nhập. Đã có phiên thì từ chối. Đóng kết nối thì tự đăng xuất nên đăng nhập lại được.", 'judging'],
+      ["Bốn: cấm người dùng. Ghi vào danh sách cấm, đá phiên đăng nhập cũ, đóng kết nối, và chặn đăng nhập lại. Không cấm được admin hay chính mình. Nhớ admin mặc định là admin, mật khẩu admin123.", 'roast']
+    ]);
+  }
+
+  const LV_STEPS = [
+    ['0-2 phút', 'ĐỌC ĐỀ', 'Đề chạm tầng nào?\nchỉ client / có server?'],
+    ['2-5 phút', 'SERVER', 'case mới + hàm xử lý\ncopy closeAuction'],
+    ['5-8 phút', 'CLIENT NET + SERVICE', 'AuctionNetworkClient\nrồi interface + Socket…'],
+    ['8-12 phút', 'CONTROLLER + FXML', 'nút, @FXML handler\nrequests.submit'],
+    ['12-15 phút', 'CHẠY & NÓI', 'chạy server + 2 client\nvừa demo vừa giải thích']
+  ];
+  function sceneLive1() {
+    sc('15 phút code: chiến thuật', [
+      ["Phần cuối và đáng sợ nhất: thầy bảo thêm một tính năng nhỏ kèm một cái nút, mày có mười lăm phút. Đừng hoảng. Dự án làm theo khuôn. Thêm tính năng là chép một tính năng có sẵn rồi đổi tên.", 'shock', gpos(0)],
+      ["Hai phút đầu chỉ đọc đề và quyết định xem tính năng này chạm tới đâu. Nếu chỉ là hiển thị thêm gì đó trên màn hình thì chỉ sửa client. Nếu cần dữ liệu hay quyền mới thì phải sửa cả server. Quyết xong mới gõ.", 'talk', gpos(1)],
+      ["Làm từ dưới lên. Server trước, rồi AuctionNetworkClient, rồi interface và Socket service, cuối cùng là controller và FXML. Mỗi lớp chép từ CLOSE_AUCTION rồi đổi tên. Sau ba phút, server phải chạy được.", 'judging', gpos(2)],
+      ["Hai phút cuối đừng code thêm. Chạy thử và giải thích. Vừa bấm nút vừa nói luồng đi: nút, FxRequests, service, request, switch, handler, response. Mày đã học mười hai bước, đó là lợi thế.", 'roast', gpos(3)]
+    ], (a, p, i) => {
+      LV_STEPS.forEach((s, k) => {
+        const cx = 40 + k * 176;
+        B(cx, 80, 168, 26, k === i + (i === 0 ? 0 : 0) ? C.o : C.b, s[0], a(0), 11);
+        B(cx, 112, 168, 34, C.v, s[1], a(0), 11);
+        B(cx, 152, 168, 56, C.g, s[2], a(0), 10.5);
+      });
+      B(40, 226, 860, 44, C.o, 'LUẬT BẤT DI BẤT DỊCH: chạy được mới là xong. Chưa biên dịch được thì đừng sửa thêm.\nBiên dịch sau MỖI lớp (mvn -q compile), đừng gõ hết mới compile.', a(1), 11.5);
+      B(40, 278, 860, 44, C.p, 'Quyền ở server: dùng requireAuthenticatedActor(request, Role.X, ...). Lỗi: ném ValidationException,\nNotFoundException, PermissionDeniedException, client sẽ nhận mã lỗi tương ứng.', a(2), 11);
+      B(40, 330, 860, 44, C.g, 'Việc gì client tự làm được từ snapshot có sẵn (giá, bước giá, trạng thái, endAt) thì KHÔNG cần server.\nVí dụ nút "Đặt nhanh": chỉ sửa controller và FXML.', a(1), 11);
+    }, { on: ALLCHIPS, fr: [], to: [], step: '' });
+  }
+
+  const LV_CHAIN = [
+    ['FXML', 'auction-room-view.fxml:29', 'thêm <Button fx:id onAction>'],
+    ['Controller', 'AuctionRoomController:704', 'onCloseAuction → onCancel…'],
+    ['Interface', 'AuctionClientService:66', 'default method ném Unsupported'],
+    ['Socket service', 'SocketAuctionClientService:321', 'try { client.xxx } catch'],
+    ['Net client', 'AuctionNetworkClient:273', 'request("TÊN_ACTION", payload, true)'],
+    ['Server switch', 'AuctionNetworkServer:383', 'case "TÊN" -> hàm(payload, request)'],
+    ['Server hàm', 'AuctionNetworkServer:491', 'requireAuthenticatedActor + service']
+  ];
+  function sceneLive2() {
+    sc('15 phút: khuôn thêm nút', [
+      ["Đây là khuôn bảy mảnh để thêm một nút gọi lên server. Mẫu để chép là chức năng Đóng phiên, nó đi qua đủ bảy lớp. Mở bảy chỗ này, chép, đổi tên là có tính năng.", 'talk', gpos(0)],
+      ["Phía client có bốn lớp. FXML thêm nút. Controller thêm hàm khi bấm nút, dùng requests.submit. Interface thêm một hàm default. SocketAuctionClientService viết lại hàm đó để gọi AuctionNetworkClient. Dùng default để bản Mock không bị lỗi biên dịch.", 'cocky', gpos(1)],
+      ["Phía server có hai lớp. Thêm một case vào switch ở dòng 383, và viết hàm xử lý. Hàm bắt đầu bằng requireAuthenticatedActor để kiểm đăng nhập và vai trò. Sau đó gọi auctionService. Nếu phiên đổi trạng thái thì gọi publishAuctionUpdate.", 'judging', gpos(2)],
+      ["Nhớ ba cái hay quên. Một: gọi notifyStateChanged để lưu file. Hai: ẩn hiện nút đúng điều kiện, ở dòng 391 trở đi. Ba: không gọi mạng trên luồng giao diện, luôn qua requests.submit.", 'roast', gpos(3)]
+    ], (a, p, i) => {
+      LV_CHAIN.forEach((d, k) => {
+        const yy = 76 + k * 42;
+        const grp = k < 4 ? 1 : 2;
+        B(40, yy, 160, 36, k < 4 ? C.b : C.v, d[0], a(grp), 12);
+        B(210, yy, 300, 36, '#8C867B', d[1], a(grp), 11);
+        B(520, yy, 380, 36, k < 4 ? C.b : C.v, d[2], a(grp), 11);
+      });
+      B(40, 374, 860, 28, C.o, 'Sau khi thêm: notifyStateChanged() ở server · ẩn/hiện nút ở updateView (dòng ~391) · luôn qua requests.submit', a(3), 11);
+    }, { on: ALLCHIPS, fr: [], to: [], step: '' });
+  }
+
+  const LV_IDEAS = [
+    ['Nút Hủy phiên (CANCEL_AUCTION)', 'server + client · ~12 phút', 'auctionService.cancelAuction có sẵn,\nchưa có network action. Copy closeAuction.'],
+    ['Đếm số người bid (COUNT_BIDDERS)', 'server + client · ~12 phút', 'getBidHistory(...).stream().map(Bid::bidderId).distinct().count(),\nhiện ra Label.'],
+    ['Nút "Đặt nhanh" mức tối thiểu', 'chỉ client · ~6 phút', 'Tính mức tối thiểu từ latestSnapshot,\nđiền vào ô rồi gọi lại onPlaceBid.'],
+    ['Giới hạn bước nhảy tối đa', 'chỉ domain · ~5 phút', 'Thêm if trong Auction.placeBid, ném InvalidBidException. Có test ngay.'],
+    ['Đổi tham số anti-sniping', 'domain · ~2 phút', 'Sửa hai hằng số dòng 30, 31 hoặc giới hạn số lần gia hạn.'],
+    ['Hiện % tăng giá so với khởi điểm', 'chỉ client · ~8 phút', 'Tính từ currentPrice và startingPrice\ncủa snapshot, setText vào một Label mới.'],
+    ['Thêm loại sản phẩm Book', 'nhiều file · khó ~15 phút', 'Class Book, BookFactory, enum, sealed spec, toItemMap, form tạo phiên.']
+  ];
+  function sceneLive3() {
+    sc('15 phút code: đề có thể ra', [
+      ["Đây là bảy đề thầy có thể ra, từ dễ đến khó. Mỗi đề có sẵn trong sổ tay phòng thủ: file nào, dòng nào, code gõ vào. Mày chỉ cần tập gõ trước.", 'talk', gpos(0)],
+      ["Hai đề đầu nặng nhất, đi đủ client và server: nút Hủy phiên và đếm số người bid. Tao đã biên dịch và chạy thử phần server của hai đề này qua mạng thật. Nên đoạn server trong sổ tay chạy được.", 'shock', gpos(1)],
+      ["Ba đề tiếp nhẹ hơn. Nút Đặt nhanh mức tối thiểu chỉ sửa client. Giới hạn bước nhảy chỉ sửa Auction.placeBid, tao đã chạy thử. Đổi anti-sniping chỉ là sửa hai con số. Được chọn thì xin đề kiểu này.", 'cocky', gpos(2)],
+      ["Hai đề cuối cần tay nhanh: hiện phần trăm tăng giá và thêm loại Book. Người dẫn đầu thì phòng đấu giá đã có sẵn, đừng xin đề đó. Làm Book không kịp thì làm tới đâu chạy tới đó, rồi nói phần còn lại sửa ở đâu.", 'roast', gpos(3)]
+    ], (a, p, i) => {
+      LV_IDEAS.forEach((d, k) => {
+        const yy = 76 + k * 46;
+        const grp = k < 2 ? 1 : (k < 5 ? 2 : 3);
+        B(40, yy, 300, 40, k < 2 ? C.v : (k < 5 ? C.b : C.o), d[0], a(grp), 11);
+        B(350, yy, 160, 40, '#8C867B', d[1], a(grp), 10.5);
+        B(520, yy, 380, 40, C.g, d[2], a(grp), 10, undefined, 'left');
+      });
+    }, { on: ALLCHIPS, fr: [], to: [], step: '' });
+  }
+
+  function sceneTests3() {
+    sc('Test & chất lượng code', [
+      ["Test của dự án. Báo cáo trong zip ghi ba trăm sáu mươi chín test chạy, không lỗi. Chia ba phần: shared, server, client. Trong code đếm được hai trăm ba mươi hai chữ Test, phần chênh là test chạy nhiều bộ dữ liệu.", 'talk', gpos(0)],
+      ["Hai nhóm quan trọng. AuctionTest và AuctionManagerTest kiểm luật bid, vòng đời, và nhiều luồng. AdvancedFeaturesTest kiểm anti-sniping và auto-bid. AdminManagementTest kiểm cấm người dùng và xóa. Thầy hỏi test cho tính năng mới thì chỉ hai file cuối.", 'cocky', gpos(1)],
+      ["Test nhiều luồng dùng TestSupport.runConcurrently. Mọi luồng chờ ở một vạch rồi xuất phát cùng lúc. Kết quả phải là chỉ một bid thắng. Đồng hồ giả được đưa vào nên không phải chờ thời gian thật.", 'judging', gpos(2)],
+      ["Phía client có test hai client thật qua mạng, tên TwoClientsAuctionIntegrationTest, và một test chạy cả luồng. Lưu ý: không có test nào chạy giao diện JavaFX thật.", 'roast', gpos(3)]
+    ], (a, p, i) => {
+      B(40, 78, 270, 64, C.o, 'auction-shared\n29 test\nrecord · snapshot · enum', a(0), 11.5);
+      B(335, 78, 270, 64, C.p, 'auction-server\n117 test\nluật bid · vòng đời · lưu file', a(0), 11.5);
+      B(630, 78, 270, 64, C.b, 'auction-client\n86 test\nservice · controller · mạng', a(0), 11.5);
+      B(40, 156, 430, 70, C.g, 'AuctionTest · AuctionManagerTest\nAuctionLifecycleTest · AuctionCoreTest\nluật bid, trạng thái, đồng thời', a(1), 11);
+      B(480, 156, 420, 70, C.v, 'AdvancedFeaturesTest: anti-sniping, auto-bid\nAdminManagementTest: ban, xóa user, xóa phiên\nSessionRegistryTest: một phiên một tài khoản', a(1), 11);
+      B(40, 240, 860, 60, C.b, 'TestSupport.runConcurrently: CountDownLatch cho mọi luồng cùng xuất phát\nClock giả được tiêm vào Auction, không phải chờ thời gian thật\nKết quả kiểm: chỉ một bid thắng, version tăng đúng số lần', a(2), 11);
+      B(40, 314, 860, 60, C.p, 'TwoClientsAuctionIntegrationTest: hai client thật qua socket, thấy event của nhau\nWeek11EndToEndFlowTest: đăng nhập, tạo phiên, bid, nhận event\nKhông có test giao diện JavaFX thật', a(3), 11);
+    }, { on: ['sh.model','sv.mgr','cl.svc'], fr: [], to: [], step: '' });
+  }
+
+  const GAP = [
+    ['Zip nộp bài thiếu pom.xml gốc', 'Maven không mở được project từ zip. Phải có pom.xml cha cùng cấp 3 module.\n17 file .corrupt rác trong auction-server cũng nên xóa trước khi nộp.'],
+    ['Mật khẩu SHA-256 không salt', 'UserPasswordStore:123. Nhanh nên dễ dò bảng cầu vồng.\nSửa: bcrypt hoặc argon2. Mật khẩu demo mặc định admin123 và 123456.'],
+    ['TCP rõ chữ, token không hết hạn', 'Không TLS, bind 127.0.0.1 nên chỉ demo một máy. Token sống tới khi đóng kết nối hoặc đăng nhập nơi khác.'],
+    ['Lệnh auto-bid không được lưu', 'Auction.restore chỉ khôi phục snapshot và lịch sử, autoBidOrders nằm trong RAM. Khởi động lại server là mất lệnh.'],
+    ['Chưa có network action hủy / thanh toán', 'Auction.cancel và markPaid có, AuctionManager có,\nnhưng switch của server không có case. Trạng thái PAID không tới được từ giao diện.'],
+    ['Anti-sniping không giới hạn, hard-code', 'Hằng số 30 giây ở Auction:30-31, bid liên tục thì phiên kéo dài mãi. Nên nói trước khi bị hỏi.'],
+    ['Lưu toàn bộ file mỗi lần thay đổi', 'notifyStateChanged lưu cả danh sách phiên. Đồ án thì ổn, hệ thật thì cần cơ sở dữ liệu.']
+  ];
+  function sceneGaps3() {
+    sc('Lỗ hổng: khai trước', [
+      ["Bảy điểm yếu thật. Nói trước thì được khen trung thực. Việc gấp nhất: zip mày nộp đang thiếu pom.xml gốc, không có thì thầy không build được. Chép pom.xml cha vào cùng cấp ba phần, và xóa mấy file corrupt.", 'shock', gpos(0)],
+      ["Hai điểm bảo mật. Mật khẩu băm SHA-256 không thêm muối. Đường truyền không mã hóa và token không hết hạn. Chỉ cần nói được hướng sửa: bcrypt, TLS, token có hạn.", 'judging', gpos(1)],
+      ["Hai điểm về chức năng. Lệnh auto-bid chỉ nằm trong bộ nhớ nên tắt server là mất. Hủy phiên và thanh toán có ở code bên trong nhưng chưa có lệnh qua mạng. Điểm sau trùng đề Hủy phiên, làm sẵn luôn.", 'cocky', gpos(2)],
+      ["Hai điểm thiết kế. Anti-sniping ghi cứng và không giới hạn số lần gia hạn. Mỗi lần đổi là ghi cả file. Biết điểm yếu và nói được cách sửa là đủ để thầy gật đầu.", 'roast', gpos(3)]
+    ], (a, p, i) => {
+      GAP.forEach((d, k) => {
+        const yy = 76 + k * 46;
+        const grp = k < 1 ? 0 : (k < 3 ? 1 : (k < 5 ? 2 : 3));
+        B(40, yy, 280, 40, k === 0 ? C.o : C.b, d[0], a(grp), 11);
+        B(330, yy, 570, 40, C.g, d[1], a(grp), 10, undefined, 'left');
+      });
+    }, { on: ['sv.net','sv.boot','cl.ui','cl.svc'], fr: [], to: [], step: '' });
+  }
+
+const CODES = {"item": {"t": "Item: abstract & đa hình", "rows": [{"k": "c", "n": 17, "s": "public abstract class Item implements Serializable {"}, {"k": "gap"}, {"k": "c", "n": 20, "s": "    private final UUID id;"}, {"k": "c", "n": 21, "s": "    private final UUID sellerId;"}, {"k": "c", "n": 22, "s": "    private final String title;"}, {"k": "c", "n": 23, "s": "    private final String description;"}, {"k": "c", "n": 24, "s": "    private final BigDecimal startingPrice;"}, {"k": "c", "n": 36, "s": "    protected Item(UUID id, UUID sellerId, String title, String description, BigDecimal"}, {"k": "c", "n": null, "wn": 36, "s": "        startingPrice) {"}, {"k": "c", "n": 37, "s": "        Objects.requireNonNull(id, \"id\");"}, {"k": "c", "n": 38, "s": "        Objects.requireNonNull(sellerId, \"sellerId\");"}, {"k": "c", "n": 39, "s": "        Checks.nonBlank(title, \"title\");"}, {"k": "c", "n": 40, "s": "        Objects.requireNonNull(description, \"description\");"}, {"k": "c", "n": 41, "s": "        Checks.positive(startingPrice, \"startingPrice\");"}, {"k": "gap"}, {"k": "c", "n": 93, "s": "    public abstract ItemCategory getCategory();"}, {"k": "gap"}, {"k": "c", "n": 101, "s": "    public final boolean equals(Object other) {"}, {"k": "c", "n": 102, "s": "        return this == other || other instanceof Item entity && id.equals(entity.id);"}, {"k": "c", "n": 103, "s": "    }"}], "cues": [{"say": "Bắt đầu từ cái móng: lớp Item. Dòng 17 có chữ abstract, nghĩa là không ai được tạo thẳng một Item. Chỉ ba lớp con là Electronics, Art, Vehicle mới tạo được. Chữ Serializable cho phép ghi nó ra file.", "mood": "talk", "tt": "abstract + Serializable", "tx": "Không new Item được. Serializable để lưu ra file .dat.", "hi": [0, 2, 3, 4, 5, 6], "fp": "auction-shared/…/shared/model/Item.java", "rg": "dòng 17–24"}, {"say": "Dòng 36 đến 41 là constructor, tức là đoạn chạy khi tạo Item. Tên không được trống, giá phải lớn hơn không. Sai là báo lỗi ngay. Nhờ vậy trong hệ thống không bao giờ có món hàng giá âm.", "mood": "cocky", "tt": "Ctor tự kiểm tra", "tx": "Checks.nonBlank, Checks.positive: tạo sai là lỗi ngay.", "hi": [7, 8, 9, 10, 11, 12, 13], "fp": "auction-shared/…/shared/model/Item.java", "rg": "dòng 36–41"}, {"say": "Dòng 93: getCategory là abstract, tức là lớp cha chỉ khai tên hàm, lớp con phải tự viết. Mỗi con tự nói mình là điện tử, tranh hay xe. Đây gọi là đa hình: cứ hỏi category, con nào trả lời theo con đó.", "mood": "judging", "tt": "Đa hình: getCategory()", "tx": "Mỗi lớp con tự trả loại hàng của mình.", "hi": [15], "fp": "auction-shared/…/shared/model/Item.java", "rg": "dòng 93"}, {"say": "Dòng 101 đến 103: hai Item có cùng ID thì coi là một, dù tên hay giá khác. Thầy hỏi vì sao thì đáp: đồ vật được nhận ra bằng ID chứ không bằng nội dung. User cũng làm y vậy.", "mood": "roast", "tt": "equals / hashCode theo id", "tx": "Entity định danh bằng ID, không bằng giá trị.", "hi": [17, 18, 19], "fp": "auction-shared/…/shared/model/Item.java", "rg": "dòng 101–103"}], "nhan": "Không nhận từ ai: đây là nền móng dùng chung", "day": "ItemMasterFactory tạo, ItemRepository lưu, GET_ITEM trả cho client", "mini": {"on": ["sh.model"], "fr": [], "to": ["sv.store", "cl.svc"], "step": ""}}, "records": {"t": "Record: lệnh bid & kết quả", "rows": [{"k": "sep", "s": "PlaceBidCommand.java"}, {"k": "c", "n": 18, "s": "public record PlaceBidCommand("}, {"k": "c", "n": 19, "s": "        UUID auctionId,"}, {"k": "c", "n": 20, "s": "        UUID bidderId,"}, {"k": "c", "n": 21, "s": "        BigDecimal amount) {"}, {"k": "gap"}, {"k": "c", "n": 33, "s": "        Checks.positive(amount, \"amount\");"}, {"k": "sep", "s": "BidResult.java"}, {"k": "c", "n": 16, "s": "public record BidResult("}, {"k": "c", "n": 17, "s": "        Bid acceptedBid,"}, {"k": "c", "n": 18, "s": "        AuctionSnapshot auction) {"}, {"k": "gap"}, {"k": "c", "n": 29, "s": "        if (!acceptedBid.auctionId().equals(auction.id())) {"}, {"k": "c", "n": 30, "s": "            throw new IllegalArgumentException(\"Bid và snapshot phải cùng phiên\");"}, {"k": "c", "n": 31, "s": "        }"}], "cues": [{"say": "Giờ tới hai record. Record là kiểu dữ liệu tạo xong không sửa được nữa. PlaceBidCommand ở dòng 18 đến 21 ghi ba thứ: bid phiên nào, ai bid, bao nhiêu tiền. Không sửa được nên đi qua nhiều luồng vẫn an toàn.", "mood": "talk", "tt": "PlaceBidCommand", "tx": "auctionId, bidderId, amount. Bất biến sau khi tạo.", "hi": [1, 2, 3, 4], "fp": "auction-shared/…/shared/protocol/PlaceBidCommand.java", "rg": "dòng 18–21"}, {"say": "Dòng 33: nếu số tiền không dương thì báo lỗi ngay lúc tạo. Nhờ vậy không có lệnh bid giá âm nào chui được vào bên trong.", "mood": "cocky", "tt": "Compact constructor", "tx": "Kiểm hợp lệ ngay lúc tạo record.", "hi": [6], "fp": "auction-shared/…/shared/protocol/PlaceBidCommand.java", "rg": "dòng 33"}, {"say": "BidResult ở dòng 16 đến 18 là kết quả của một lần bid. Nó chứa hai thứ: lượt bid vừa được nhận, và trạng thái mới của phiên. Gọi một lần là có đủ, không phải hỏi lại.", "mood": "judging", "tt": "BidResult", "tx": "acceptedBid + auction (snapshot mới).", "hi": [8, 9, 10], "fp": "auction-shared/…/shared/protocol/BidResult.java", "rg": "dòng 16–18"}, {"say": "Dòng 29 đến 31: bid và trạng thái phải thuộc cùng một phiên, lệch là báo lỗi. Nhớ nhé: record chỉ dùng bên trong server. Trên đường truyền mạng thì dữ liệu là chữ JSON, bước 4 sẽ thấy.", "mood": "roast", "tt": "Bất biến chéo", "tx": "Lệch phiên là IllegalArgumentException.", "hi": [12, 13, 14], "fp": "auction-shared/…/shared/protocol/BidResult.java", "rg": "dòng 29–31"}], "nhan": "Tạo ở ANS:599 khi server nhận PLACE_BID", "day": "Auction.placeBid nhận lệnh, trả BidResult", "mini": {"on": ["sh.proto"], "fr": [], "to": ["sv.mgr", "cl.svc"], "step": ""}}, "snapshot": {"t": "AuctionSnapshot: ảnh chụp phiên", "rows": [{"k": "c", "n": 31, "s": "public record AuctionSnapshot("}, {"k": "c", "n": 32, "s": "        UUID id,"}, {"k": "c", "n": 33, "s": "        UUID itemId,"}, {"k": "c", "n": 34, "s": "        UUID sellerId,"}, {"k": "c", "n": 35, "s": "        BigDecimal startingPrice,"}, {"k": "c", "n": 36, "s": "        BigDecimal currentPrice,"}, {"k": "c", "n": 37, "s": "        BigDecimal minimumIncrement,"}, {"k": "c", "n": 38, "s": "        Instant startAt,"}, {"k": "c", "n": 39, "s": "        Instant endAt,"}, {"k": "c", "n": 40, "s": "        AuctionStatus status,"}, {"k": "c", "n": 41, "s": "        int bidCount,"}, {"k": "c", "n": 42, "s": "        long version,"}, {"k": "c", "n": 43, "s": "        UUID highestBidderId,"}, {"k": "c", "n": 44, "s": "        UUID winnerBidderId) implements Serializable {"}, {"k": "gap"}, {"k": "c", "n": 64, "s": "    public AuctionSnapshot {"}, {"k": "gap"}, {"k": "c", "n": 71, "s": "        Checks.timeRange(startAt, endAt);"}, {"k": "gap"}, {"k": "c", "n": 73, "s": "        Checks.nonNegative(bidCount, \"bidCount\");"}], "cues": [{"say": "AuctionSnapshot, dòng 31 đến 44, là ảnh chụp một phiên đấu giá: giá khởi điểm, giá hiện tại, bước giá, giờ bắt đầu, giờ kết thúc. Client chỉ được xem ảnh chụp này, không được đụng vào phiên thật của server.", "mood": "talk", "tt": "Ảnh chụp bất biến", "tx": "Client không cầm Auction thật, chỉ cầm snapshot.", "hi": [0, 1, 2, 3, 4, 5, 6, 7, 8], "fp": "auction-shared/…/shared/model/AuctionSnapshot.java", "rg": "dòng 31–39"}, {"say": "Còn có trạng thái, số lượt bid, người dẫn đầu, người thắng. Chú ý dòng 42: version, là một con số. Mỗi lần phiên thay đổi, số này tăng thêm một. Nhờ nó mà tin nhắn đến đúng thứ tự.", "mood": "cocky", "tt": "version = đồng hồ logic", "tx": "Mỗi thay đổi version++, client so để bỏ event cũ.", "hi": [9, 10, 11, 12, 13], "fp": "auction-shared/…/shared/model/AuctionSnapshot.java", "rg": "dòng 40–44"}, {"say": "Dòng 64 đến 73 kiểm dữ liệu khi tạo: giá phải dương, giờ bắt đầu phải trước giờ kết thúc, số không được âm. Ảnh chụp sai thì không tạo ra được, nên màn hình khỏi phải kiểm lại.", "mood": "judging", "tt": "Kiểm ở một chỗ duy nhất", "tx": "Checks.timeRange, Checks.nonNegative.", "hi": [15, 17, 19], "fp": "auction-shared/…/shared/model/AuctionSnapshot.java", "rg": "dòng 64–73"}, {"say": "Tóm lại có ba loại dữ liệu. Item là đồ vật. Record là gói tin không sửa được. Snapshot là ảnh chụp phiên có đánh số version. Từ giờ cứ thế đẩy qua lại giữa client và server.", "mood": "roast", "tt": "Nhớ 3 loại", "tx": "Entity abstract, record bất biến, snapshot có version.", "hi": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], "fp": "auction-shared/…/shared/model/AuctionSnapshot.java", "rg": "dòng 31–44"}], "nhan": "Auction.toSnapshot() chụp trạng thái hiện tại", "day": "server trả cho client qua LIST/GET; client lưu trong cache", "mini": {"on": ["sh.model"], "fr": [], "to": ["sv.mgr", "sv.net", "cl.svc"], "step": ""}}, "room": {"t": "Bước 1: bấm nút Đặt giá", "rows": [{"k": "c", "n": 560, "s": "private void onPlaceBid() {"}, {"k": "c", "n": 561, "s": "    if (requests.isClosed() || bidInFlight || refreshInFlight || !canBid) {"}, {"k": "c", "n": 562, "s": "        return;"}, {"k": "c", "n": 563, "s": "    }"}, {"k": "gap"}, {"k": "c", "n": 574, "s": "        amount = BidAmountParser.parseWholeVnd(rawInput);"}, {"k": "gap"}, {"k": "c", "n": 580, "s": "    bidInFlight = true;"}, {"k": "c", "n": 581, "s": "    updateBidControls();"}, {"k": "c", "n": 582, "s": "    UUID auctionId = currentAuctionId;"}, {"k": "c", "n": 583, "s": "    requests.submit(() -> auctionService.placeBid(auctionId, amount), snapshot -> {"}, {"k": "gap"}, {"k": "c", "n": 586, "s": "        bidNeedsRefresh = true;"}, {"k": "c", "n": 587, "s": "        refreshView();"}, {"k": "gap"}, {"k": "c", "n": 593, "s": "        bidNeedsRefresh = true;"}, {"k": "c", "n": 594, "s": "        refreshView();"}], "cues": [{"say": "Hành trình một lượt bid bắt đầu ở đây. Nút Đặt giá trong file giao diện, dòng 120, gọi hàm onPlaceBid. Dòng 561: nếu đang gửi dở thì thoát ngay. Để bấm hai lần không thành hai lượt bid.", "mood": "talk", "tt": "Chống bấm đúp", "tx": "bidInFlight / refreshInFlight / canBid chặn.", "hi": [0, 1, 2, 3], "fp": "auction-client/…/client/controller/AuctionRoomController.java", "rg": "dòng 560–563"}, {"say": "Dòng 574: đổi chữ người dùng gõ, như 28.500.000, thành số. Tiền luôn dùng kiểu BigDecimal, không dùng double, vì double cộng tiền hay bị lệch lẻ.", "mood": "cocky", "tt": "Chuỗi → BigDecimal", "tx": "Tiền dùng BigDecimal, không dùng double.", "hi": [5], "fp": "auction-client/…/client/controller/AuctionRoomController.java", "rg": "dòng 574"}, {"say": "Dòng 580 đến 583: bật cờ đang gửi để khóa nút, rồi đẩy việc gửi sang một luồng chạy nền. Luồng là một đường chạy riêng. Gọi mạng ngay trên luồng giao diện thì cả cửa sổ đứng hình, nên mới có bước 2.", "mood": "judging", "tt": "Khóa nút + sang luồng nền", "tx": "requests.submit(...) chuyển việc nặng khỏi UI thread.", "hi": [7, 8, 9, 10], "fp": "auction-client/…/client/controller/AuctionRoomController.java", "rg": "dòng 580–583"}, {"say": "Dòng 586 và 593: dù thành công hay lỗi đều tải lại màn hình từ server. Không đoán kết quả. Nếu quá giờ chờ thì cũng không gửi lại lệnh bid, để tránh bid hai lần.", "mood": "roast", "tt": "Luôn tải lại sau khi bid", "tx": "Không replay PLACE_BID, chỉ hỏi lại trạng thái.", "hi": [12, 13, 15, 16], "fp": "auction-client/…/client/controller/AuctionRoomController.java", "rg": "dòng 586–594"}], "nhan": "Nút placeBidButton trong auction-room-view.fxml:104", "day": "FxRequests.submit rồi SocketAuctionClientService.placeBid", "mini": {"on": ["cl.ui"], "fr": [], "to": ["cl.svc"], "step": "1"}}, "fxreq": {"t": "Bước 2: FxRequests, sang luồng nền", "rows": [{"k": "c", "n": 18, "s": "private final ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {"}, {"k": "c", "n": 19, "s": "    Thread thread = new Thread(runnable, \"auction-view-requests\");"}, {"k": "c", "n": 20, "s": "    thread.setDaemon(true);"}, {"k": "gap"}, {"k": "c", "n": 26, "s": "public <T> void submit(Callable<T> work, Consumer<T> success, Consumer<Throwable>"}, {"k": "c", "n": null, "wn": 26, "s": "    failure) {"}, {"k": "c", "n": 27, "s": "    requireFxThread();"}, {"k": "gap"}, {"k": "c", "n": 31, "s": "    FutureTask<Void> task = new FutureTask<>(() -> {"}, {"k": "c", "n": 32, "s": "        try {"}, {"k": "c", "n": 33, "s": "            T result = work.call();"}, {"k": "c", "n": 34, "s": "            deliver(() -> success.accept(result));"}, {"k": "gap"}, {"k": "c", "n": 47, "s": "    executor.execute(task);"}, {"k": "gap"}, {"k": "c", "n": 50, "s": "private void deliver(Runnable callback) {"}, {"k": "c", "n": 51, "s": "    if (!closed) {"}, {"k": "c", "n": 52, "s": "        Platform.runLater(() -> {"}, {"k": "c", "n": 53, "s": "            if (!closed) {"}, {"k": "c", "n": 54, "s": "                callback.run();"}], "cues": [{"say": "FxRequests, dòng 18 đến 20, tạo đúng một luồng nền. Một luồng thì các việc xếp hàng làm lần lượt, không giẫm nhau. Luồng này là daemon, nghĩa là tắt app thì nó tự tắt theo.", "mood": "talk", "tt": "Một luồng nền, daemon", "tx": "Request của một màn xếp hàng, không đá nhau.", "hi": [0, 1, 2], "fp": "auction-client/…/client/util/FxRequests.java", "rg": "dòng 18–20"}, {"say": "Dòng 26, 27: hàm submit phải được gọi từ luồng giao diện, không thì báo lỗi. Nó nhận ba thứ: việc cần làm, việc chạy khi thành công, việc chạy khi lỗi.", "mood": "cocky", "tt": "submit(work, success, failure)", "tx": "Bắt buộc gọi từ FX thread, nhận 3 callback.", "hi": [4, 5, 6], "fp": "auction-client/…/client/util/FxRequests.java", "rg": "dòng 26–27"}, {"say": "Dòng 31 đến 34 và 47: gói việc lại rồi giao cho luồng nền chạy. Chỗ chạy chính là lệnh placeBid. Phần tốn thời gian chờ mạng nằm ở đây, nên giao diện không bị đứng.", "mood": "judging", "tt": "work.call() ở luồng nền", "tx": "Chờ mạng ở đây, giao diện vẫn mượt.", "hi": [8, 9, 10, 11, 13], "fp": "auction-client/…/client/util/FxRequests.java", "rg": "dòng 31–47"}, {"say": "Dòng 50 đến 54 là chỗ quan trọng nhất: Platform.runLater. JavaFX chỉ cho sửa màn hình từ luồng giao diện. Nên làm xong ở luồng nền, phải nhờ runLater đưa kết quả về. Thầy chỉ vào runLater thì đáp câu này.", "mood": "roast", "tt": "Platform.runLater", "tx": "Kết quả trả về UI thread mới được cập nhật giao diện.", "hi": [15, 16, 17, 18, 19], "fp": "auction-client/…/client/util/FxRequests.java", "rg": "dòng 50–54"}], "nhan": "AuctionRoomController.onPlaceBid:557", "day": "work.call() gọi placeBid ở bước 3", "mini": {"on": ["cl.ui"], "fr": ["cl.ui"], "to": ["cl.svc"], "step": "2"}}, "svc": {"t": "Bước 3: service gọi mạng", "rows": [{"k": "c", "n": 187, "s": "public AuctionSnapshot placeBid(UUID auctionId, BigDecimal amount)"}, {"k": "c", "n": 188, "s": "        throws InvalidBidException, AuctionClosedException {"}, {"k": "c", "n": 189, "s": "    Objects.requireNonNull(auctionId, \"auctionId\");"}, {"k": "c", "n": 190, "s": "    Objects.requireNonNull(amount, \"amount\");"}, {"k": "c", "n": 192, "s": "    boolean accepted = false;"}, {"k": "c", "n": 193, "s": "    try {"}, {"k": "c", "n": 194, "s": "        AuctionNetworkClient client = ensureClientWithListener();"}, {"k": "c", "n": 195, "s": "        PlaceBidResponse response = client.placeBid(auctionId, amount);"}, {"k": "c", "n": 196, "s": "        accepted = true;"}, {"k": "c", "n": 197, "s": "        LOGGER.info(() -> \"Đặt giá thành công phiên \" + auctionId + \" mức \" +"}, {"k": "c", "n": null, "wn": 197, "s": "            response.acceptedAmount());"}, {"k": "c", "n": 198, "s": "        AuctionSnapshot snapshot = client.getAuction(auctionId);"}, {"k": "c", "n": 199, "s": "        rememberSnapshot(snapshot);"}, {"k": "c", "n": 200, "s": "        return snapshot;"}], "cues": [{"say": "SocketAuctionClientService.placeBid. Dòng 187 đến 190: kiểm tra đầu vào không được rỗng. Lớp này dùng chung interface với bản Mock, tức bản giả. Nên màn hình không biết mình đang nói chuyện với server thật hay giả.", "mood": "talk", "tt": "Cùng interface với Mock", "tx": "Controller chỉ biết AuctionClientService.", "hi": [0, 1, 2, 3], "fp": "auction-client/…/client/service/SocketAuctionClientService.java", "rg": "dòng 187–190"}, {"say": "Dòng 194: lấy đối tượng AuctionNetworkClient. Nếu chưa có kết nối thì mở một kết nối mới tới server, rồi gắn bộ nghe tin. Nếu vừa nối lại thì tự đăng ký lại các phòng đang xem.", "mood": "cocky", "tt": "Lấy kết nối + gắn listener", "tx": "Reconnect thì subscribe lại phòng đang dùng.", "hi": [6], "fp": "auction-client/…/client/service/SocketAuctionClientService.java", "rg": "dòng 194"}, {"say": "Dòng 195: client.placeBid là chỗ chuyển xuống tầng mạng. Biến accepted ở dòng 192 và 196 để nhớ là server đã nhận bid. Lỡ lỗi về sau thì báo đúng là bid đã vào nhưng chưa tải lại được.", "mood": "judging", "tt": "client.placeBid(...)", "tx": "accepted=true để báo lỗi đúng ngữ cảnh.", "hi": [4, 7, 8], "fp": "auction-client/…/client/service/SocketAuctionClientService.java", "rg": "dòng 192–196"}, {"say": "Dòng 198 và 199: bid xong thì hỏi lại server trạng thái mới, rồi lưu vào bộ nhớ tạm. Màn hình lấy số mới từ server chứ không tự đoán từ số vừa gõ.", "mood": "roast", "tt": "Hỏi lại snapshot, lưu cache", "tx": "rememberSnapshot giữ bản có version cao nhất.", "hi": [11, 12, 13], "fp": "auction-client/…/client/service/SocketAuctionClientService.java", "rg": "dòng 198–200"}], "nhan": "FxRequests gọi work.call()", "day": "AuctionNetworkClient.placeBid ở bước 4", "mini": {"on": ["cl.svc"], "fr": ["cl.ui"], "to": ["cl.net"], "step": "3"}}, "netclient": {"t": "Bước 4: đóng gói & gửi JSON", "rows": [{"k": "c", "n": 385, "s": "public PlaceBidResponse placeBid(UUID auctionId, BigDecimal amount) throws IOException {"}, {"k": "gap"}, {"k": "c", "n": 389, "s": "    payload.put(\"auctionId\", auctionId.toString());"}, {"k": "c", "n": 390, "s": "    payload.put(\"amount\", amount.toPlainString());"}, {"k": "c", "n": 391, "s": "    JsonNode result = request(\"PLACE_BID\", payload, true);"}, {"k": "gap"}, {"k": "c", "n": 432, "s": "    String requestId = UUID.randomUUID().toString();"}, {"k": "c", "n": 433, "s": "    request.put(\"messageType\", \"REQUEST\");"}, {"k": "c", "n": 434, "s": "    request.put(\"requestId\", requestId);"}, {"k": "c", "n": 435, "s": "    request.put(\"action\", action);"}, {"k": "gap"}, {"k": "c", "n": 441, "s": "        request.put(\"sessionToken\", token);"}, {"k": "gap"}, {"k": "c", "n": 445, "s": "    pendingRequests.put(requestId, pending);"}, {"k": "gap"}, {"k": "c", "n": 460, "s": "            writer.write(objectMapper.writeValueAsString(request));"}, {"k": "c", "n": 461, "s": "            writer.newLine();"}, {"k": "c", "n": 462, "s": "            writer.flush();"}, {"k": "gap"}, {"k": "c", "n": 464, "s": "        JsonNode response = pending.response.get(requestTimeout.toMillis(),"}, {"k": "c", "n": null, "wn": 464, "s": "            TimeUnit.MILLISECONDS);"}], "cues": [{"say": "AuctionNetworkClient.placeBid. Dòng 389, 390: làm một gói JSON gồm mã phiên và số tiền. Dòng 391: gửi đi với tên lệnh PLACE_BID. Chữ true nghĩa là lệnh này cần đăng nhập.", "mood": "talk", "tt": "Dựng payload", "tx": "auctionId + amount (toPlainString), action PLACE_BID.", "hi": [0, 2, 3, 4], "fp": "auction-client/…/client/networking/AuctionNetworkClient.java", "rg": "dòng 385–391"}, {"say": "Dòng 432 đến 435: bọc thành một thông điệp loại REQUEST. Nó có requestId là một mã riêng cho lần gửi này. Lát nữa câu trả lời về sẽ dùng mã này để biết trả lời cho lệnh nào.", "mood": "cocky", "tt": "Phong bì REQUEST", "tx": "messageType, requestId (UUID), action, payload.", "hi": [6, 7, 8, 9], "fp": "auction-client/…/client/networking/AuctionNetworkClient.java", "rg": "dòng 432–435"}, {"say": "Dòng 441 gắn sessionToken, như cái thẻ chứng minh mình đã đăng nhập. Dòng 445 ghi vào sổ chờ: lệnh này đang đợi trả lời, mã là requestId. Luồng đọc sau này sẽ tìm trong sổ này.", "mood": "judging", "tt": "Token + PendingRequest", "tx": "Đăng ký chờ response theo requestId.", "hi": [11, 13], "fp": "auction-client/…/client/networking/AuctionNetworkClient.java", "rg": "dòng 441–445"}, {"say": "Dòng 460 đến 462: ghi đúng một dòng JSON ra đường truyền rồi đẩy đi ngay. Kiểu này gọi là NDJSON: mỗi thông điệp một dòng. Dòng 464: đứng chờ tới khi server trả lời hoặc hết giờ.", "mood": "roast", "tt": "Ghi 1 dòng, rồi chờ", "tx": "writeLock + flush; get(timeout) chặn tới khi có response.", "hi": [15, 16, 17, 19, 20], "fp": "auction-client/…/client/networking/AuctionNetworkClient.java", "rg": "dòng 460–464"}], "nhan": "SocketAuctionClientService.placeBid:194", "day": "một dòng JSON qua TCP tới ANS.handleRequest", "mini": {"on": ["cl.net"], "fr": ["cl.svc"], "to": ["sv.net"], "step": "4"}}, "accept": {"t": "Bước 5a: server nhận kết nối", "rows": [{"k": "c", "n": 76, "s": "private final ExecutorService clientExecutor = Executors.newFixedThreadPool(64);"}, {"k": "gap"}, {"k": "c", "n": 189, "s": "    ServerSocket listener = new ServerSocket();"}, {"k": "c", "n": 190, "s": "    listener.bind(new InetSocketAddress(bindAddress, requestedPort));"}, {"k": "gap"}, {"k": "c", "n": 193, "s": "    Thread acceptThread = new Thread(this::acceptConnections,"}, {"k": "c", "n": null, "wn": 193, "s": "        \"auction-socket-acceptor\");"}, {"k": "c", "n": 194, "s": "    acceptThread.setDaemon(true);"}, {"k": "c", "n": 195, "s": "    acceptThread.start();"}, {"k": "gap"}, {"k": "c", "n": 271, "s": "    while (running.get()) {"}, {"k": "gap"}, {"k": "c", "n": 274, "s": "            socket = serverSocket.accept();"}, {"k": "gap"}, {"k": "c", "n": 285, "s": "            connection = new ClientConnection(socket);"}, {"k": "c", "n": 286, "s": "            connections.add(connection);"}, {"k": "c", "n": 287, "s": "            ClientConnection acceptedConnection = connection;"}, {"k": "c", "n": 288, "s": "            clientExecutor.execute(() -> handleConnection(acceptedConnection));"}, {"k": "gap"}, {"k": "c", "n": 309, "s": "        while (running.get() && (line = readBoundedLine(reader)) != null) {"}, {"k": "c", "n": 310, "s": "            handleRequest(connection, line);"}], "cues": [{"say": "Giờ sang server, file AuctionNetworkServer. Dòng 76: một nhóm 64 luồng, nghĩa là phục vụ tối đa 64 client cùng lúc. Thầy hay hỏi vì sao không dùng một luồng. Vì một client chậm sẽ làm mọi người phải chờ.", "mood": "talk", "tt": "ThreadPool 64", "tx": "Tối đa 64 kết nối xử lý song song.", "hi": [0], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 76"}, {"say": "Dòng 189, 190: mở cổng 5000 ở địa chỉ 127.0.0.1. Địa chỉ này chỉ máy mình truy cập được. Muốn demo hai máy thì phải đổi địa chỉ.", "mood": "cocky", "tt": "ServerSocket bind", "tx": "127.0.0.1:5000 (DEFAULT_HOST / DEFAULT_PORT).", "hi": [2, 3], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 189–190"}, {"say": "Dòng 193 đến 195 và 271, 274: một luồng riêng chuyên đứng chờ khách tới. Nó chỉ làm đúng một việc là đón khách, không đọc không ghi gì khác.", "mood": "judging", "tt": "Luồng acceptor (daemon)", "tx": "Vòng lặp accept() chờ client mới.", "hi": [5, 6, 7, 8, 10, 12], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 193–274"}, {"say": "Dòng 285 đến 288: mỗi khách mới được bọc thành một ClientConnection, ghi vào danh sách rồi giao cho một luồng trong nhóm. Dòng 309, 310: luồng đó đọc từng dòng và xử lý. Đây là bước 5b.", "mood": "roast", "tt": "Mỗi kết nối: một worker", "tx": "readBoundedLine rồi handleRequest(connection, line).", "hi": [14, 15, 16, 17, 19, 20], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 285–310"}], "nhan": "Client mở TCP tới 127.0.0.1:5000", "day": "mỗi kết nối: một luồng worker đọc từng dòng", "mini": {"on": ["sv.net"], "fr": ["cl.net"], "to": ["sv.net"], "step": "5"}}, "dispatch": {"t": "Bước 5b: handleRequest & switch", "rows": [{"k": "c", "n": 323, "s": "    request = objectMapper.readTree(line);"}, {"k": "c", "n": 324, "s": "    if (request == null || !\"REQUEST\".equals(requiredText(request, \"messageType\"))) {"}, {"k": "gap"}, {"k": "c", "n": 343, "s": "try {"}, {"k": "c", "n": 344, "s": "    Object result = dispatch(connection, action, payload, request);"}, {"k": "c", "n": 345, "s": "    sendResponse(connection, requestId, action, true, result, null);"}, {"k": "gap"}, {"k": "c", "n": 358, "s": "    sendResponse(connection, requestId, action, false, null, errorDetails(exception));"}, {"k": "gap"}, {"k": "c", "n": 368, "s": "return switch (action) {"}, {"k": "c", "n": 369, "s": "    case \"LOGIN\" -> login(connection, payload);"}, {"k": "gap"}, {"k": "c", "n": 388, "s": "    case \"SUBSCRIBE_AUCTION\" -> subscribe(connection, parseUuid(payload, \"auctionId\"));"}, {"k": "c", "n": 389, "s": "    case \"UNSUBSCRIBE_AUCTION\" -> unsubscribe(connection, parseUuid(payload,"}, {"k": "c", "n": null, "wn": 389, "s": "        \"auctionId\"));"}, {"k": "c", "n": 390, "s": "    case \"PLACE_BID\" -> placeBid(connection, payload, request);"}, {"k": "gap"}, {"k": "c", "n": 392, "s": "    default -> throw new ValidationException(\"Action không được hỗ trợ.\");"}], "cues": [{"say": "Hàm handleRequest, dòng 323, 324: đọc dòng JSON và kiểm tra phải là loại REQUEST. Nếu là rác thì đóng kết nối luôn, không trả lời.", "mood": "talk", "tt": "Parse + kiểm REQUEST", "tx": "Sai định dạng là ngắt kết nối.", "hi": [0, 1], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 323–324"}, {"say": "Dòng 343 đến 345: xử lý theo tên lệnh rồi gửi trả lời thành công, kèm đúng requestId của lệnh. Nhờ mã này mà câu trả lời về đúng chỗ bên client.", "mood": "cocky", "tt": "dispatch rồi sendResponse", "tx": "Response mang lại đúng requestId của request.", "hi": [3, 4, 5], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 343–345"}, {"say": "Dòng 368, 369 và 388 đến 392: một câu switch chọn theo tên lệnh. Có LOGIN, REGISTER, các lệnh GET, CREATE, CLOSE, rồi PLACE_BID ở dòng 390. Tên lạ thì báo lỗi.", "mood": "judging", "tt": "switch (action)", "tx": "13 action; PLACE_BID gọi placeBid(connection, ...).", "hi": [9, 10, 12, 13, 14, 15, 17], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 368–392"}, {"say": "Dòng 358: nếu có lỗi nghiệp vụ thì trả lời thất bại, kèm mã lỗi như INVALID_BID hay AUCTION_CLOSED. Server không sập, chỉ báo lỗi cho đúng người gửi.", "mood": "roast", "tt": "Lỗi → RESPONSE success=false", "tx": "Exception đổi thành mã lỗi, server vẫn sống.", "hi": [7], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 358"}], "nhan": "worker đọc 1 dòng ở ANS:309", "day": "action PLACE_BID chạy hàm placeBid ở ANS:694", "mini": {"on": ["sv.net"], "fr": ["cl.net"], "to": ["sv.mgr"], "step": "5"}}, "placebid": {"t": "Bước 6: placeBid & khóa", "rows": [{"k": "c", "n": 695, "s": "String token = requiredText(request, \"sessionToken\");"}, {"k": "c", "n": 696, "s": "User user = sessionAuthenticator.apply(token);"}, {"k": "c", "n": 697, "s": "if (user == null) {"}, {"k": "c", "n": 698, "s": "    throw new AuthenticationFailureException();"}, {"k": "c", "n": 699, "s": "}"}, {"k": "c", "n": 700, "s": "if (user.getRole() != Role.BIDDER) {"}, {"k": "c", "n": 701, "s": "    throw new PermissionDeniedException();"}, {"k": "c", "n": 702, "s": "}"}, {"k": "gap"}, {"k": "c", "n": 710, "s": "synchronized (auctionLock) {"}, {"k": "c", "n": 711, "s": "    PlaceBidCommand command = new PlaceBidCommand(auctionId, user.getId(), amount);"}, {"k": "c", "n": 712, "s": "    if (auctionService instanceof AuctionManager manager) {"}, {"k": "c", "n": 713, "s": "        java.util.List<BidResult> results = manager.placeBidAndResolveAutoBids(command);"}, {"k": "c", "n": 714, "s": "        for (BidResult each : results) {"}, {"k": "c", "n": 715, "s": "            broadcastBid(each);"}, {"k": "c", "n": 716, "s": "        }"}, {"k": "c", "n": 717, "s": "        notifyStateChanged();"}, {"k": "c", "n": 718, "s": "        BidResult primary = results.get(0);"}, {"k": "gap"}, {"k": "c", "n": 723, "s": "                \"currentPrice\", latest.auction().currentPrice().toPlainString(),"}, {"k": "c", "n": 724, "s": "                \"auctionVersion\", latest.auction().version());"}], "cues": [{"say": "Hàm placeBid ở dòng 695 đến 699: lấy sessionToken đổi ra người dùng. Không đổi được nghĩa là chưa đăng nhập, trả lỗi AUTHENTICATION_FAILED. Chưa đăng nhập thì không được bid.", "mood": "talk", "tt": "Token → User", "tx": "Không có user: AUTHENTICATION_FAILED.", "hi": [0, 1, 2, 3, 4], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 695–699"}, {"say": "Dòng 700 đến 702: chỉ người mua BIDDER mới được bid. Người bán hay admin bid sẽ bị từ chối. Server tự kiểm quyền, vì nút trên màn hình ai cũng có thể bỏ qua bằng cách tự gửi JSON.", "mood": "cocky", "tt": "Chỉ BIDDER được bid", "tx": "Kiểm quyền ở server, không tin client.", "hi": [5, 6, 7], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 700–702"}, {"say": "Dòng 710, 711: khóa theo mã phiên. Hai người bid cùng một phiên thì xếp hàng. Phiên khác thì chạy song song, không phải chờ.", "mood": "judging", "tt": "Khóa theo auctionId", "tx": "synchronized(auctionLock) rồi dựng PlaceBidCommand.", "hi": [9, 10], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 710–711"}, {"say": "Dòng 712 đến 716: bản mới gọi placeBidAndResolveAutoBids. Hàm này trả về một danh sách kết quả, vì sau bid tay có thể có thêm các bid tự động. Mỗi kết quả đều được báo cho cả phòng.", "mood": "shock", "tt": "Một bid có thể sinh nhiều BidResult", "tx": "Bid tay + các bid auto-bid, mỗi cái một event.", "hi": [11, 12, 13, 14, 15], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 712–716"}, {"say": "Dòng 717, 718: lưu dữ liệu ra file. Dòng 723, 724: trả về giá cuối cùng, sau khi bid tự động chạy xong. Bước 9 sẽ nói về việc báo cho cả phòng.", "mood": "roast", "tt": "Lưu + trả giá cuối", "tx": "latest = results.get(size-1).", "hi": [16, 17, 19, 20], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 717–724"}], "nhan": "switch ở ANS:390 (case PLACE_BID)", "day": "AuctionManager.placeBidAndResolveAutoBids ở bước 7", "mini": {"on": ["sv.net"], "fr": ["sv.net"], "to": ["sv.mgr"], "step": "6"}}, "manager": {"t": "Bước 7: AuctionManager", "rows": [{"k": "c", "n": 155, "s": "public BidResult placeBid(PlaceBidCommand command) {"}, {"k": "c", "n": 156, "s": "    return placeBidAndResolveAutoBids(command).get(0);"}, {"k": "gap"}, {"k": "c", "n": 168, "s": "    UUID auctionId = command.auctionId();"}, {"k": "c", "n": 169, "s": "    Auction auction = requireAuction(auctionId);"}, {"k": "c", "n": 171, "s": "    synchronized (auction) {"}, {"k": "c", "n": 172, "s": "        advanceLifecycle(auction);"}, {"k": "c", "n": 173, "s": "        BidResult manualResult = auction.placeBid(command);"}, {"k": "c", "n": 174, "s": "        List<BidResult> all = new java.util.ArrayList<>();"}, {"k": "c", "n": 175, "s": "        all.add(manualResult);"}, {"k": "c", "n": 176, "s": "        all.addAll(auction.resolveAutoBids());"}, {"k": "c", "n": 177, "s": "        return Collections.unmodifiableList(all);"}, {"k": "c", "n": 178, "s": "    }"}, {"k": "gap"}, {"k": "c", "n": 364, "s": "private void advanceLifecycle(Auction auction) {"}, {"k": "c", "n": 365, "s": "    Instant now = clock.instant();"}, {"k": "c", "n": 366, "s": "    if (auction.getStatus() == AuctionStatus.OPEN && !now.isBefore(auction.getStartAt"}, {"k": "c", "n": null, "wn": 366, "s": "        ())) {"}, {"k": "c", "n": 367, "s": "        auction.start();"}, {"k": "c", "n": 368, "s": "    }"}], "cues": [{"say": "AuctionManager, dòng 155, 156: hàm placeBid cũ giờ chỉ gọi sang hàm mới rồi lấy kết quả đầu. Tên hàm giữ nguyên để các chỗ khác và test cũ không bị hỏng.", "mood": "talk", "tt": "placeBid = vỏ bọc", "tx": "Lấy get(0) của danh sách kết quả.", "hi": [0, 1], "fp": "auction-server/…/server/auction/AuctionManager.java", "rg": "dòng 155–156"}, {"say": "Dòng 168, 169: tìm đúng phiên theo mã, không thấy thì báo lỗi. AuctionManager chỉ có một bản duy nhất trong server, giữ tất cả các phiên.", "mood": "cocky", "tt": "Tìm phiên theo id", "tx": "requireAuction(auctionId) từ ConcurrentHashMap.", "hi": [3, 4], "fp": "auction-server/…/server/auction/AuctionManager.java", "rg": "dòng 168–169"}, {"say": "Dòng 171: khóa lại chính phiên đó. Trong khối khóa làm ba việc liền nhau: cập nhật trạng thái theo giờ, xử lý bid tay, rồi chạy các bid tự động. Không ai chen vào giữa được.", "mood": "judging", "tt": "Một khối khóa cho cả chuỗi", "tx": "advanceLifecycle → placeBid → resolveAutoBids.", "hi": [5, 6, 7, 8, 9, 10, 11], "fp": "auction-server/…/server/auction/AuctionManager.java", "rg": "dòng 171–177"}, {"say": "Dòng 364 đến 368: tự đổi trạng thái theo giờ. Tới giờ bắt đầu thì OPEN thành RUNNING. Hết giờ thì RUNNING thành FINISHED. Ai đụng vào phiên thì phiên mới được cập nhật.", "mood": "roast", "tt": "Vòng đời theo đồng hồ", "tx": "OPEN → RUNNING → FINISHED theo startAt / endAt.", "hi": [14, 15, 16, 17, 18, 19], "fp": "auction-server/…/server/auction/AuctionManager.java", "rg": "dòng 364–368"}], "nhan": "ANS:713 gọi placeBidAndResolveAutoBids", "day": "Auction.placeBid rồi resolveAutoBids (bước 8)", "mini": {"on": ["sv.mgr"], "fr": ["sv.net"], "to": ["sv.mgr"], "step": "7"}}, "auction1": {"t": "Bước 8a: Auction.placeBid, kiểm luật", "rows": [{"k": "c", "n": 147, "s": "public synchronized BidResult placeBid(PlaceBidCommand command) {"}, {"k": "gap"}, {"k": "c", "n": 150, "s": "    if (status != AuctionStatus.RUNNING) {"}, {"k": "c", "n": 151, "s": "        throw new AuctionClosedException("}, {"k": "c", "n": 152, "s": "                \"Phiên \" + id + \" không nhận bid (trạng thái: \" + status + \")\");"}, {"k": "c", "n": 153, "s": "    }"}, {"k": "gap"}, {"k": "c", "n": 158, "s": "    Instant now = clock.instant();"}, {"k": "c", "n": 159, "s": "    if (now.isBefore(startAt) || !now.isBefore(endAt)) {"}, {"k": "c", "n": 160, "s": "        throw new AuctionClosedException(\"Phiên chưa bắt đầu hoặc đã hết thời gian nhận"}, {"k": "c", "n": null, "wn": 160, "s": "            bid\");"}, {"k": "c", "n": 161, "s": "    }"}, {"k": "gap"}, {"k": "c", "n": 166, "s": "    if (bidderId.equals(sellerId)) {"}, {"k": "c", "n": 167, "s": "        throw new InvalidBidException("}, {"k": "c", "n": 168, "s": "                \"Người bán không được đặt giá trong phiên của chính mình\");"}, {"k": "c", "n": 169, "s": "    }"}, {"k": "c", "n": 171, "s": "    if (bidderId.equals(highestBidderId)) {"}, {"k": "c", "n": 172, "s": "        throw new InvalidBidException("}, {"k": "c", "n": 173, "s": "                \"Bạn đang là người đặt giá cao nhất, không cần đặt thêm\");"}, {"k": "c", "n": 174, "s": "    }"}], "cues": [{"say": "Đây là trái tim của dự án: Auction.placeBid. Dòng 147 có synchronized, nghĩa là mỗi lúc chỉ một người được chạy hàm này. Nhờ vậy hai người không thể cùng đọc giá cũ rồi cùng ghi.", "mood": "shock", "tt": "synchronized method", "tx": "Một thời điểm chỉ một bid chạy trong một phiên.", "hi": [0], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 147"}, {"say": "Dòng 150 đến 153: phiên phải đang RUNNING mới nhận bid. Chưa bắt đầu, đã kết thúc hay đã hủy đều bị từ chối.", "mood": "talk", "tt": "Phải RUNNING", "tx": "Sai trạng thái là AuctionClosedException.", "hi": [2, 3, 4, 5], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 150–153"}, {"say": "Dòng 158 đến 161: lấy giờ hiện tại. Chưa tới giờ bắt đầu hoặc quá giờ kết thúc thì từ chối. Đồng hồ được đưa từ ngoài vào, nên khi test dùng đồng hồ giả, khỏi chờ thật.", "mood": "cocky", "tt": "Kiểm khoảng thời gian", "tx": "clock.instant() so với startAt / endAt.", "hi": [7, 8, 9, 10, 11], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 158–161"}, {"say": "Dòng 166 đến 169: người bán không được bid phiên của mình. Dòng 171 đến 174: người đang dẫn đầu không được bid tiếp. Hai luật này chống gian lận.", "mood": "judging", "tt": "Luật chống gian lận", "tx": "Seller không bid; đang dẫn đầu thì không bid tiếp.", "hi": [13, 14, 15, 16, 17, 18, 19, 20], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 166–174"}], "nhan": "AuctionManager:173 gọi auction.placeBid", "day": "tính giá tối thiểu rồi ghi bid (8b)", "mini": {"on": ["sv.mgr"], "fr": ["sv.mgr"], "to": ["sv.mgr"], "step": "8"}}, "auction2": {"t": "Bước 8b: tính giá & ghi bid", "rows": [{"k": "c", "n": 176, "s": "    BigDecimal minimumRequired;"}, {"k": "c", "n": 177, "s": "    if (history.isEmpty()) {"}, {"k": "c", "n": 178, "s": "        minimumRequired = startingPrice;"}, {"k": "c", "n": 179, "s": "    } else {"}, {"k": "c", "n": 180, "s": "        minimumRequired = currentPrice.add(minimumIncrement);"}, {"k": "c", "n": 181, "s": "    }"}, {"k": "c", "n": 183, "s": "    if (amount.compareTo(minimumRequired) < 0) {"}, {"k": "c", "n": 184, "s": "        throw new InvalidBidException("}, {"k": "gap"}, {"k": "c", "n": 190, "s": "    return recordAcceptedBid(bidderId, amount, now);"}, {"k": "gap"}, {"k": "c", "n": 193, "s": "private BidResult recordAcceptedBid(UUID bidderId, BigDecimal amount, Instant now) {"}, {"k": "c", "n": 194, "s": "    Bid bid = new Bid("}, {"k": "c", "n": 195, "s": "            UUID.randomUUID(), id, bidderId, amount, now);"}, {"k": "c", "n": 196, "s": "    this.currentPrice = amount;"}, {"k": "c", "n": 197, "s": "    this.highestBidderId = bidderId;"}, {"k": "c", "n": 198, "s": "    this.version++;"}, {"k": "c", "n": 199, "s": "    this.history.add(bid);"}, {"k": "c", "n": 200, "s": "    applyAntiSniping(now);"}, {"k": "c", "n": 202, "s": "    return new BidResult(bid, toSnapshot());"}], "cues": [{"say": "Dòng 176 đến 181: tính giá thấp nhất được đặt. Chưa ai bid thì bằng giá khởi điểm. Có người bid rồi thì bằng giá hiện tại cộng bước giá.", "mood": "talk", "tt": "minimumRequired", "tx": "Chưa có bid: giá khởi điểm. Có bid: giá hiện tại + bước giá.", "hi": [0, 1, 2, 3, 4, 5], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 176–181"}, {"say": "Dòng 183, 184: đặt thấp hơn mức đó thì báo lỗi, kèm giá hiện tại và bước giá. Câu báo lỗi này chạy về màn hình thành dòng chữ đỏ.", "mood": "cocky", "tt": "Giá thấp: từ chối", "tx": "compareTo < 0 → InvalidBidException.", "hi": [6, 7], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 183–184"}, {"say": "Dòng 190 gọi recordAcceptedBid để ghi bid. Dòng 193 đến 199: tạo lượt bid mới, cập nhật giá hiện tại, người dẫn đầu, tăng version, và thêm vào lịch sử. Tới đây bid mới thật sự có hiệu lực.", "mood": "shock", "tt": "recordAcceptedBid", "tx": "currentPrice, highestBidderId, version++, history.add.", "hi": [9, 11, 12, 13, 14, 15, 16, 17], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 190–199"}, {"say": "Dòng 200 gọi applyAntiSniping, lát nữa nói. Dòng 202: trả về kết quả gồm lượt bid và ảnh chụp mới. Version mới trong ảnh chụp giúp client biết thứ tự tin nhắn.", "mood": "roast", "tt": "Chống bid phút chót + trả kết quả", "tx": "applyAntiSniping(now); return new BidResult(...).", "hi": [18, 19], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 200–202"}], "nhan": "các luật kiểm ở 8a đã qua", "day": "BidResult về manager, rồi về ANS:713", "mini": {"on": ["sv.mgr"], "fr": ["sv.mgr"], "to": ["sv.mgr", "sv.net"], "step": "8"}}, "lifecycle": {"t": "Vòng đời: trạng thái phiên", "rows": [{"k": "sep", "s": "AuctionStatus.java"}, {"k": "c", "n": 4, "s": "public enum AuctionStatus {"}, {"k": "c", "n": 6, "s": "    OPEN,"}, {"k": "c", "n": 8, "s": "    RUNNING,"}, {"k": "c", "n": 10, "s": "    FINISHED,"}, {"k": "c", "n": 12, "s": "    PAID,"}, {"k": "c", "n": 14, "s": "    CANCELED"}, {"k": "sep", "s": "Auction.java"}, {"k": "c", "n": 138, "s": "public synchronized void start() {"}, {"k": "c", "n": 139, "s": "    if (status != AuctionStatus.OPEN) {"}, {"k": "gap"}, {"k": "c", "n": 143, "s": "    this.status = AuctionStatus.RUNNING;"}, {"k": "c", "n": 144, "s": "    this.version++;"}, {"k": "gap"}, {"k": "c", "n": 340, "s": "public synchronized void close() {"}, {"k": "c", "n": 341, "s": "    if (status != AuctionStatus.RUNNING) {"}, {"k": "gap"}, {"k": "c", "n": 345, "s": "    this.status = AuctionStatus.FINISHED;"}, {"k": "c", "n": 346, "s": "    this.winnerBidderId = this.highestBidderId;"}, {"k": "c", "n": 347, "s": "    this.version++;"}], "cues": [{"say": "Phiên có năm trạng thái, trong enum AuctionStatus, dòng 4 đến 14: OPEN là mới tạo, RUNNING là đang chạy, FINISHED là kết thúc, PAID là đã thanh toán, CANCELED là đã hủy. Cả server và client dùng chung định nghĩa này.", "mood": "talk", "tt": "5 trạng thái", "tx": "OPEN, RUNNING, FINISHED, PAID, CANCELED.", "hi": [1, 2, 3, 4, 5, 6], "fp": "auction-shared/…/shared/enums/AuctionStatus.java", "rg": "dòng 4–14"}, {"say": "Auction.start, dòng 138 đến 144: chỉ phiên OPEN mới được bắt đầu. Bắt đầu xong thì thành RUNNING và version tăng. Mọi lần đổi trạng thái đều tăng version.", "mood": "cocky", "tt": "start(): OPEN → RUNNING", "tx": "Sai trạng thái nguồn thì ném lỗi; version++.", "hi": [8, 9, 11, 12], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 138–144"}, {"say": "Dòng 340 đến 347: close chỉ chạy khi đang RUNNING, chuyển sang FINISHED. Dòng 346: người dẫn đầu lúc này được chốt làm người thắng. Cancel và markPaid viết theo kiểu y như vậy.", "mood": "judging", "tt": "close(): chốt người thắng", "tx": "winnerBidderId = highestBidderId; version++.", "hi": [14, 15, 17, 18, 19], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 340–347"}], "nhan": "AuctionStatus (shared) là enum trạng thái", "day": "ANS gửi status trong event; client hiện lên UI", "mini": {"on": ["sv.mgr"], "fr": ["sh.model"], "to": ["sv.net"], "step": ""}}, "broadcast": {"t": "Bước 9: phát event realtime", "rows": [{"k": "c", "n": 680, "s": "publishedVersions.merge(auctionId, snapshot.version(), Math::max);"}, {"k": "c", "n": 681, "s": "subscribers.computeIfAbsent(auctionId, ignored -> ConcurrentHashMap.newKeySet()).add"}, {"k": "c", "n": null, "wn": 681, "s": "    (connection);"}, {"k": "gap"}, {"k": "c", "n": 786, "s": "long previousVersion = publishedVersions.getOrDefault(snapshot.id(), -1L);"}, {"k": "c", "n": 787, "s": "if (snapshot.version() <= previousVersion) {"}, {"k": "c", "n": 788, "s": "    return;"}, {"k": "c", "n": 789, "s": "}"}, {"k": "c", "n": 790, "s": "publishedVersions.put(snapshot.id(), snapshot.version());"}, {"k": "gap"}, {"k": "c", "n": 794, "s": "        \"currentPrice\", snapshot.currentPrice().toPlainString(),"}, {"k": "c", "n": 795, "s": "        \"bidCount\", snapshot.bidCount(),"}, {"k": "c", "n": 796, "s": "        \"status\", snapshot.status().name(),"}, {"k": "c", "n": 797, "s": "        \"version\", snapshot.version(),"}, {"k": "gap"}, {"k": "c", "n": 808, "s": "for (ClientConnection subscriber : auctionSubscribers) {"}, {"k": "c", "n": 809, "s": "    try {"}, {"k": "c", "n": 810, "s": "        subscriber.send(event);"}], "cues": [{"say": "Phần realtime. Khi client vào phòng thì gửi lệnh SUBSCRIBE_AUCTION, nghĩa là đăng ký xem phiên. Dòng 680, 681: server ghi nhớ người đó vào danh sách người xem của phiên.", "mood": "talk", "tt": "SUBSCRIBE_AUCTION", "tx": "subscribers: Map<auctionId, tập connection>.", "hi": [0, 1, 2], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 680–681"}, {"say": "Dòng 786 đến 790: trước khi phát tin, so version với version đã phát. Nhỏ hơn hoặc bằng thì thôi. Như vậy không phát tin trùng, không phát tin cũ.", "mood": "cocky", "tt": "Chống phát trùng", "tx": "Chỉ phát khi version lớn hơn bản đã phát.", "hi": [4, 5, 6, 7, 8], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 786–790"}, {"say": "Dòng 794 đến 797: tin phát đi rất nhẹ, chỉ có giá hiện tại, số lượt bid, trạng thái, version. Ai cần chi tiết thì tự hỏi lại. Tin chỉ để báo là có thay đổi.", "mood": "judging", "tt": "Payload nhẹ", "tx": "price, bidCount, status, version; không kèm snapshot.", "hi": [10, 11, 12, 13], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 794–797"}, {"say": "Dòng 808 đến 810: gửi lần lượt cho từng người xem. Gửi lỗi thì xóa người đó khỏi danh sách, vì họ đã mất mạng. Mỗi lần gửi được khóa lại, nên hai luồng không ghi chồng lên nhau.", "mood": "roast", "tt": "Gửi cho từng subscriber", "tx": "Lỗi gửi → dọn connection khỏi tập.", "hi": [15, 16, 17], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 808–810"}], "nhan": "ANS:727 broadcastBid sau khi bid thành công", "day": "EVENT AUCTION_UPDATED tới mọi client đang SUBSCRIBE", "mini": {"on": ["sv.net"], "fr": ["sv.mgr"], "to": ["cl.net"], "step": "9"}}, "scheduler": {"t": "Scheduler: tự chốt phiên", "rows": [{"k": "c", "n": 77, "s": "private final ScheduledExecutorService lifecycleScheduler ="}, {"k": "c", "n": null, "wn": 77, "s": "    Executors.newSingleThreadScheduledExecutor("}, {"k": "c", "n": 78, "s": "        runnable -> {"}, {"k": "c", "n": 79, "s": "            Thread thread = new Thread(runnable, \"auction-lifecycle-scheduler\");"}, {"k": "c", "n": 80, "s": "            thread.setDaemon(true);"}, {"k": "c", "n": 81, "s": "            return thread;"}, {"k": "c", "n": 82, "s": "        });"}, {"k": "gap"}, {"k": "c", "n": 196, "s": "    if (auctionService instanceof AuctionManager manager) {"}, {"k": "c", "n": 197, "s": "        lifecycleScheduler.scheduleAtFixedRate("}, {"k": "c", "n": 198, "s": "                () -> advanceAndBroadcastLifecycle(manager), 1, 1, TimeUnit.SECONDS);"}, {"k": "gap"}, {"k": "c", "n": 234, "s": "        for (AuctionSnapshot snapshot : manager.advanceScheduledAuctionsAndCollect()) {"}, {"k": "c", "n": 235, "s": "            publishAuctionUpdate(snapshot);"}, {"k": "c", "n": 236, "s": "            notifyStateChanged();"}, {"k": "c", "n": 237, "s": "        }"}], "cues": [{"say": "Ngoài cách cập nhật khi có người đụng vào, server còn một đồng hồ riêng. Dòng 77 đến 82: một luồng chạy định kỳ, chỉ canh giờ, không liên quan tới client.", "mood": "talk", "tt": "Scheduler 1 luồng", "tx": "Tên auction-lifecycle-scheduler, daemon.", "hi": [0, 1, 2, 3, 4, 5, 6], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 77–82"}, {"say": "Dòng 196 đến 198: sau khi server khởi động, cứ mỗi 1 giây chạy một lần. Mỗi giây kiểm tra xem phiên nào tới giờ đổi trạng thái.", "mood": "cocky", "tt": "Mỗi 1 giây", "tx": "scheduleAtFixedRate(…, 1, 1, SECONDS).", "hi": [8, 9, 10], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 196–198"}, {"say": "Dòng 234 đến 237: với mỗi phiên vừa đổi trạng thái thì phát tin cho người xem, rồi lưu file. Nên hết giờ là màn hình tự hiện kết thúc, không ai phải bấm gì.", "mood": "roast", "tt": "Đổi trạng thái → phát + lưu", "tx": "publishAuctionUpdate + notifyStateChanged.", "hi": [12, 13, 14, 15], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 234–237"}], "nhan": "AuctionManager.advanceScheduledAuctionsAndCollect", "day": "publishAuctionUpdate rồi lưu file", "mini": {"on": ["sv.net"], "fr": ["sv.mgr"], "to": ["sv.net"], "step": ""}}, "persist": {"t": "Lưu file: ghi nguyên tử", "rows": [{"k": "c", "n": 41, "s": "public synchronized <T> void saveDataAtomic(String filePath, T data) throws IOException"}, {"k": "c", "n": null, "wn": 41, "s": "    {"}, {"k": "c", "n": 42, "s": "    Path target = Path.of(filePath).toAbsolutePath();"}, {"k": "c", "n": 43, "s": "    Path parent = target.getParent();"}, {"k": "c", "n": 44, "s": "    Files.createDirectories(parent);"}, {"k": "c", "n": 45, "s": "    Path temp = Files.createTempFile(parent, target.getFileName() + \".\", \".tmp\");"}, {"k": "c", "n": 46, "s": "    try {"}, {"k": "c", "n": 47, "s": "        writeAndSync(temp, data);"}, {"k": "c", "n": 48, "s": "        moveIntoPlace(temp, target);"}, {"k": "gap"}, {"k": "c", "n": 68, "s": "                Files.move(temp, target,"}, {"k": "c", "n": 69, "s": "                        StandardCopyOption.REPLACE_EXISTING,"}, {"k": "c", "n": null, "wn": 69, "s": "                            StandardCopyOption.ATOMIC_MOVE);"}, {"k": "gap"}, {"k": "c", "n": 103, "s": "        ois.setObjectInputFilter(ObjectInputFilter.Config.createFilter"}, {"k": "c", "n": null, "wn": 103, "s": "            (ALLOWED_CLASSES));"}, {"k": "c", "n": 104, "s": "        return (T) ois.readObject();"}, {"k": "gap"}, {"k": "c", "n": 113, "s": "    Path aside = file.resolveSibling(file.getFileName() + \".corrupt-\" +"}, {"k": "c", "n": null, "wn": 113, "s": "        System.currentTimeMillis());"}], "cues": [{"say": "FilePersistenceService.saveDataAtomic, dòng 41 đến 48: ghi dữ liệu ra một file tạm trước. Không ghi thẳng vào file chính. Vì nếu mất điện giữa chừng thì mất hết dữ liệu.", "mood": "talk", "tt": "Ghi file tạm trước", "tx": "Files.createTempFile + writeAndSync.", "hi": [0, 1, 2, 3, 4, 5, 6, 7, 8], "fp": "auction-server/…/server/persistence/FilePersistenceService.java", "rg": "dòng 41–48"}, {"say": "Dòng 68, 69: đổi tên file tạm thành file chính chỉ trong một nhát. Kết quả hoặc là file mới đầy đủ, hoặc là còn file cũ. Không bao giờ có file ghi nửa chừng.", "mood": "cocky", "tt": "ATOMIC_MOVE", "tx": "Hoặc file mới đầy đủ, hoặc file cũ nguyên vẹn.", "hi": [10, 11, 12], "fp": "auction-server/…/server/persistence/FilePersistenceService.java", "rg": "dòng 68–69"}, {"say": "Dòng 103, 104: khi đọc file lên có bộ lọc, chỉ cho phép các class của dự án. Nếu không, ai sửa file được thì có thể nhét mã độc vào.", "mood": "judging", "tt": "Whitelist khi nạp", "tx": "ObjectInputFilter chặn class lạ.", "hi": [14, 15, 16], "fp": "auction-server/…/server/persistence/FilePersistenceService.java", "rg": "dòng 103–104"}, {"say": "Dòng 113: file hỏng thì đổi tên thành .corrupt rồi bỏ qua, server vẫn khởi động được. Mấy file .corrupt trong zip là do test cố tình làm hỏng, nên xóa trước khi nộp.", "mood": "roast", "tt": "File hỏng → .corrupt", "tx": "quarantine(file): đổi tên rồi chạy tiếp.", "hi": [18, 19], "fp": "auction-server/…/server/persistence/FilePersistenceService.java", "rg": "dòng 113"}], "nhan": "notifyStateChanged → onAuctionStateChanged", "day": "ServerApp restore khi khởi động lại", "mini": {"on": ["sv.store"], "fr": ["sv.net"], "to": ["sv.boot"], "step": ""}}, "boot": {"t": "ServerApp: khởi động server", "rows": [{"k": "c", "n": 51, "s": "FilePersistenceService persistenceService = new FilePersistenceService();"}, {"k": "c", "n": 52, "s": "UserRepository userRepository = new UserRepository(persistenceService, USERS_DATA_PATH);"}, {"k": "c", "n": 53, "s": "UserPasswordStore passwordStore = new UserPasswordStore(persistenceService,"}, {"k": "c", "n": null, "wn": 53, "s": "    PASSWORDS_DATA_PATH);"}, {"k": "gap"}, {"k": "c", "n": 59, "s": "AuctionManager auctionManager = AuctionManager.getInstance();"}, {"k": "c", "n": 60, "s": "AuctionPersistenceService auctionPersistence ="}, {"k": "c", "n": 61, "s": "        new AuctionPersistenceService(persistenceService, AUCTIONS_DATA_PATH);"}, {"k": "c", "n": 63, "s": "int restoredAuctions = auctionPersistence.restore(auctionManager);"}, {"k": "c", "n": 64, "s": "if (userRepository.findAll().isEmpty()) {"}, {"k": "c", "n": 65, "s": "    seedDemoData(userService, passwordStore, itemRepository, auctionManager,"}, {"k": "c", "n": null, "wn": 65, "s": "        auctionPersistence);"}, {"k": "gap"}, {"k": "c", "n": 76, "s": "    if (!passwordStore.verify(user.getId(), password)) {"}, {"k": "c", "n": 77, "s": "        throw new AuthenticationException(\"Mật khẩu không chính xác.\");"}, {"k": "gap"}, {"k": "c", "n": 82, "s": "    String token = sessionRegistry.createSession(user);"}, {"k": "gap"}, {"k": "c", "n": 125, "s": "server.setOnAuctionStateChanged(() -> auctionPersistence.save(auctionManager));"}, {"k": "gap"}, {"k": "c", "n": 156, "s": "server.start();"}], "cues": [{"say": "ServerApp.main là nơi lắp ráp. Dòng 51 đến 53: tạo các kho lưu dữ liệu, mỗi cái trỏ vào một file trong thư mục data. Đưa đồ cần dùng qua constructor kiểu thủ công, gọi là Dependency Injection.", "mood": "talk", "tt": "Lắp các kho dữ liệu", "tx": "Repository nhận persistence + đường dẫn file.", "hi": [0, 1, 2, 3], "fp": "auction-server/…/server/ServerApp.java", "rg": "dòng 51–53"}, {"say": "Dòng 59 đến 65: lấy AuctionManager, nạp lại các phiên cũ từ file. Nếu chưa có user nào thì tạo dữ liệu mẫu. Chạy lần hai thì dữ liệu cũ vẫn còn.", "mood": "cocky", "tt": "Restore hoặc seed", "tx": "Chưa có user: seedDemoData (mật khẩu mặc định 123456).", "hi": [5, 6, 7, 8, 9, 10, 11], "fp": "auction-server/…/server/ServerApp.java", "rg": "dòng 59–65"}, {"say": "Dòng 76 đến 82: xử lý đăng nhập. Tìm user theo tên, so mật khẩu, đúng thì tạo token. Sai thì báo lỗi. Token này về client và đi kèm mọi lệnh cần đăng nhập.", "mood": "judging", "tt": "Login: verify rồi tạo token", "tx": "UserPasswordStore.verify, SessionRegistry.createSession.", "hi": [13, 14, 16], "fp": "auction-server/…/server/ServerApp.java", "rg": "dòng 76–82"}, {"say": "Dòng 125: gắn việc lưu file mỗi khi có phiên thay đổi. Dòng 156: mở cổng cho client. Phải bật server trước, rồi mới bật client.", "mood": "roast", "tt": "Gắn lưu file + start", "tx": "setOnAuctionStateChanged(save); server.start().", "hi": [18, 20], "fp": "auction-server/…/server/ServerApp.java", "rg": "dòng 125–156"}], "nhan": "FilePersistenceService / các Repository", "day": "AuctionNetworkServer.start mở cổng 5000", "mini": {"on": ["sv.boot"], "fr": ["sv.store"], "to": ["sv.net"], "step": ""}}, "reader": {"t": "Bước 10: response về client", "rows": [{"k": "c", "n": 129, "s": "Thread readerThread = new Thread(this::readMessages, \"auction-socket-reader\");"}, {"k": "c", "n": 130, "s": "readerThread.setDaemon(true);"}, {"k": "c", "n": 131, "s": "readerThread.start();"}, {"k": "gap"}, {"k": "c", "n": 512, "s": "    while (!closed.get() && (line = readBoundedLine(reader)) != null) {"}, {"k": "c", "n": 513, "s": "        JsonNode message = objectMapper.readTree(line);"}, {"k": "c", "n": 514, "s": "        String messageType = requiredText(message, \"messageType\");"}, {"k": "c", "n": 515, "s": "        if (\"RESPONSE\".equals(messageType)) {"}, {"k": "c", "n": 516, "s": "            receiveResponse(message);"}, {"k": "c", "n": 517, "s": "        } else if (\"EVENT\".equals(messageType)) {"}, {"k": "c", "n": 518, "s": "            receiveEvent(message);"}, {"k": "c", "n": 519, "s": "        } else {"}, {"k": "gap"}, {"k": "c", "n": 536, "s": "PendingRequest pending = pendingRequests.remove(requestId);"}, {"k": "c", "n": 537, "s": "if (pending == null) {"}, {"k": "gap"}, {"k": "c", "n": 541, "s": "    if (!pending.action.equals(requiredText(response, \"action\"))) {"}, {"k": "gap"}, {"k": "c", "n": 544, "s": "    pending.response.complete(response);"}], "cues": [{"say": "Quay về client. Dòng 129 đến 131: tạo một luồng chuyên đọc dữ liệu từ server. Dòng 512 đến 514: đọc từng dòng JSON và xem loại thông điệp. Luồng này chỉ đọc, không làm việc nặng.", "mood": "talk", "tt": "Luồng đọc socket", "tx": "readBoundedLine rồi readTree, lấy messageType.", "hi": [0, 1, 2, 4, 5, 6], "fp": "auction-client/…/client/networking/AuctionNetworkClient.java", "rg": "dòng 129–514"}, {"say": "Dòng 515 đến 518: loại RESPONSE là câu trả lời cho lệnh mình gửi. Loại EVENT là tin server tự gửi. Hai loại cùng đi trên một đường.", "mood": "cocky", "tt": "RESPONSE hay EVENT", "tx": "Một socket, hai loại thông điệp.", "hi": [7, 8, 9, 10], "fp": "auction-client/…/client/networking/AuctionNetworkClient.java", "rg": "dòng 515–518"}, {"say": "Dòng 536, 537: tìm lệnh đang chờ trong sổ, theo requestId. Không thấy thì bỏ qua, ví dụ lệnh đã quá giờ. Dòng 541: tên lệnh phải khớp, lệch là lỗi.", "mood": "judging", "tt": "Ghép theo requestId", "tx": "remove(requestId), kiểm action khớp.", "hi": [13, 14, 16], "fp": "auction-client/…/client/networking/AuctionNetworkClient.java", "rg": "dòng 536–541"}, {"say": "Dòng 544: complete đánh thức luồng đang chờ ở dòng 464, bước 4. Kết quả đi ngược lên service, FxRequests, rồi runLater cập nhật màn hình. Một vòng đi và về của một lệnh kết thúc ở đây.", "mood": "roast", "tt": "complete(response)", "tx": "Đánh thức luồng chờ ở bước 4 (CompletableFuture).", "hi": [18], "fp": "auction-client/…/client/networking/AuctionNetworkClient.java", "rg": "dòng 544"}], "nhan": "ANS:727 gửi RESPONSE qua socket", "day": "luồng chờ ở ANC:464 được đánh thức", "mini": {"on": ["cl.net"], "fr": ["sv.net"], "to": ["cl.svc"], "step": "10"}}, "event": {"t": "Bước 11: nhận event, chống lệch", "rows": [{"k": "c", "n": 575, "s": "    eventExecutor.execute(() -> processEvent(update));"}, {"k": "gap"}, {"k": "c", "n": 584, "s": "AtomicLong current = auctionVersions.get(update.auctionId());"}, {"k": "c", "n": 585, "s": "long currentVersion = current == null ? -1 : current.get();"}, {"k": "c", "n": 586, "s": "if (update.version() <= currentVersion) {"}, {"k": "c", "n": 587, "s": "    return;"}, {"k": "c", "n": 588, "s": "}"}, {"k": "c", "n": 589, "s": "if (currentVersion >= 0 && update.version() > currentVersion + 1) {"}, {"k": "c", "n": 590, "s": "    try {"}, {"k": "c", "n": 591, "s": "        AuctionSnapshot snapshot = getAuction(update.auctionId());"}, {"k": "c", "n": 592, "s": "        notifySnapshotListeners(snapshot);"}, {"k": "c", "n": 593, "s": "        currentVersion = snapshot.version();"}, {"k": "gap"}, {"k": "c", "n": 602, "s": "rememberVersion(update.auctionId(), update.version());"}, {"k": "c", "n": 603, "s": "for (Consumer<AuctionUpdate> listener : listeners) {"}, {"k": "c", "n": 604, "s": "    try {"}, {"k": "c", "n": 605, "s": "        listener.accept(update);"}], "cues": [{"say": "Tin EVENT tới luồng đọc nhưng không xử lý ngay. Dòng 575: giao cho một luồng khác chuyên xử lý tin. Nhờ vậy xử lý chậm cũng không làm nghẽn việc nhận tin.", "mood": "talk", "tt": "Xử lý ở luồng riêng", "tx": "eventExecutor: auction-client-events.", "hi": [0], "fp": "auction-client/…/client/networking/AuctionNetworkClient.java", "rg": "dòng 575"}, {"say": "Dòng 584 đến 588: lấy version hiện có của phiên. Tin có version nhỏ hơn hoặc bằng thì bỏ. Mạng có thể đưa tin cũ tới muộn, không được để tin cũ đè tin mới.", "mood": "cocky", "tt": "Bỏ event cũ", "tx": "update.version() <= current: return.", "hi": [2, 3, 4, 5, 6], "fp": "auction-client/…/client/networking/AuctionNetworkClient.java", "rg": "dòng 584–588"}, {"say": "Dòng 589 đến 593: nếu version nhảy cóc, ví dụ từ 5 lên 8, nghĩa là đã mất tin ở giữa. Client không đoán, mà hỏi lại server toàn bộ trạng thái phiên.", "mood": "shock", "tt": "Nhảy cóc → tải lại", "tx": "version > current + 1: getAuction() đồng bộ lại.", "hi": [7, 8, 9, 10, 11], "fp": "auction-client/…/client/networking/AuctionNetworkClient.java", "rg": "dòng 589–593"}, {"say": "Dòng 602 đến 605: tin hợp lệ thì ghi nhớ version rồi báo cho các bộ nghe. Bộ nghe chính là SocketAuctionClientService. Cảnh cuối của hành trình.", "mood": "roast", "tt": "Báo cho listener", "tx": "rememberVersion + listener.accept(update).", "hi": [13, 14, 15, 16], "fp": "auction-client/…/client/networking/AuctionNetworkClient.java", "rg": "dòng 602–605"}], "nhan": "EVENT AUCTION_UPDATED từ ANS:810", "day": "listener ở SocketAuctionClientService", "mini": {"on": ["cl.net"], "fr": ["sv.net"], "to": ["cl.svc"], "step": "11"}}, "uirefresh": {"t": "Bước 12: UI cập nhật realtime", "rows": [{"k": "sep", "s": "SocketAuctionClientService.java"}, {"k": "c", "n": 116, "s": "AuctionSnapshot snapshot = snapshots.computeIfPresent(update.auctionId(), (id, old) -> {"}, {"k": "c", "n": 117, "s": "    if (old.version() >= update.version()) {"}, {"k": "c", "n": 118, "s": "        return old;"}, {"k": "c", "n": 119, "s": "    }"}, {"k": "gap"}, {"k": "c", "n": 131, "s": "publishEvent(new AuctionEvent(update.eventId(), update.auctionId(),"}, {"k": "c", "n": null, "wn": 131, "s": "    AuctionEventType.BID_PLACED,"}, {"k": "c", "n": 132, "s": "        update.occurredAt(), snapshot.version(), snapshot));"}, {"k": "sep", "s": "AuctionRoomController.java"}, {"k": "c", "n": 223, "s": "this.realtimeListener = event -> {"}, {"k": "c", "n": 224, "s": "    if (event.auctionId().equals(auctionId)) {"}, {"k": "c", "n": 225, "s": "        Platform.runLater(() -> {"}, {"k": "c", "n": 226, "s": "            if (requests.isClosed()) {"}, {"k": "c", "n": 227, "s": "                return;"}, {"k": "gap"}, {"k": "c", "n": 229, "s": "            refreshView();"}, {"k": "gap"}, {"k": "c", "n": 249, "s": "if (refreshInFlight) {"}, {"k": "c", "n": 250, "s": "    refreshPending = true;"}], "cues": [{"say": "SocketAuctionClientService dòng 116 đến 120: tin nhận được rất gọn, nên ghép vào ảnh chụp cũ. Giữ nguyên đồ vật và người bán, thay giá, trạng thái, số bid, version mới.", "mood": "talk", "tt": "Ghép update vào snapshot", "tx": "Giữ trường cũ, thay price/status/version.", "hi": [1, 2, 3, 4], "fp": "auction-client/…/client/service/SocketAuctionClientService.java", "rg": "dòng 116–119"}, {"say": "Dòng 131, 132: báo cho mọi bộ nghe đã đăng ký. Màn hình phòng đấu giá là một trong số đó. Đây là mẫu Observer: màn hình đăng ký, service báo tin.", "mood": "cocky", "tt": "Observer: publishEvent", "tx": "Listener đã đăng ký sẽ nhận AuctionEvent.", "hi": [6, 7, 8], "fp": "auction-client/…/client/service/SocketAuctionClientService.java", "rg": "dòng 131–132"}, {"say": "AuctionRoomController dòng 223 đến 227: chỉ xử lý nếu tin thuộc đúng phòng này. Rồi dùng runLater, vì tin tới từ luồng mạng, không phải luồng giao diện.", "mood": "judging", "tt": "Lọc phòng + runLater", "tx": "Event ở luồng mạng, UI cập nhật ở FX thread.", "hi": [10, 11, 12, 13, 14], "fp": "auction-client/…/client/controller/AuctionRoomController.java", "rg": "dòng 223–227"}, {"say": "Dòng 229 gọi refreshView. Dòng 249, 250: nếu đang tải dở thì chỉ đánh dấu, không chạy chồng hai lần. Xong là bảng giá và lịch sử cập nhật. Từ cú bấm tới màn hình người khác nhảy số, hết hành trình.", "mood": "cheer", "tt": "refreshView gộp lần", "tx": "refreshInFlight / refreshPending chống chạy chồng.", "hi": [16, 18, 19], "fp": "auction-client/…/client/controller/AuctionRoomController.java", "rg": "dòng 229–250"}], "nhan": "AuctionNetworkClient.processEvent:554", "day": "màn hình phòng đấu giá hiện giá mới", "mini": {"on": ["cl.svc", "cl.ui"], "fr": ["cl.net"], "to": ["cl.ui"], "step": "12"}}, "locator": {"t": "Singleton & Service Locator", "rows": [{"k": "sep", "s": "AuctionManager.java"}, {"k": "c", "n": 49, "s": "private static final AuctionManager INSTANCE = new AuctionManager();"}, {"k": "gap"}, {"k": "c", "n": 55, "s": "private AuctionManager() {"}, {"k": "gap"}, {"k": "c", "n": 69, "s": "public static AuctionManager getInstance() {"}, {"k": "c", "n": 70, "s": "    return INSTANCE;"}, {"k": "sep", "s": "ClientServiceLocator.java"}, {"k": "c", "n": 42, "s": "public static synchronized AuctionClientService getAuctionClientService() {"}, {"k": "c", "n": 43, "s": "    if (auctionService == null) {"}, {"k": "c", "n": 44, "s": "        if (\"mock\".equalsIgnoreCase(System.getProperty(\"auction.mode\"))) {"}, {"k": "c", "n": 45, "s": "            auctionService = MockAuctionClientService.getInstance();"}, {"k": "c", "n": 46, "s": "        } else {"}, {"k": "c", "n": 47, "s": "            auctionService = SocketAuctionClientService.getInstance();"}, {"k": "c", "n": 48, "s": "        }"}, {"k": "c", "n": 49, "s": "    }"}, {"k": "c", "n": 50, "s": "    return auctionService;"}], "cues": [{"say": "Mẫu thiết kế số một: Singleton, nghĩa là chỉ có một bản duy nhất. AuctionManager dòng 49: INSTANCE tạo sẵn một lần. Dòng 55: constructor là private nên không ai tạo thêm được.", "mood": "talk", "tt": "Singleton", "tx": "INSTANCE static final + constructor private.", "hi": [1, 3], "fp": "auction-server/…/server/auction/AuctionManager.java", "rg": "dòng 49–55"}, {"say": "Dòng 69, 70: getInstance trả về bản duy nhất đó. Phía client cũng có hai cái như vậy: NavigationManager dòng 15 và UserSession dòng 10. Thầy hỏi Singleton ở đâu thì kể ba cái này.", "mood": "cocky", "tt": "getInstance()", "tx": "Cùng kiểu: NavigationManager, UserSession.", "hi": [5, 6], "fp": "auction-server/…/server/auction/AuctionManager.java", "rg": "dòng 69–70"}, {"say": "Mẫu số hai: Service Locator, ở ClientServiceLocator dòng 42 đến 50. Màn hình xin dịch vụ. Nếu cấu hình auction.mode là mock thì đưa bản giả, không thì đưa bản nói chuyện với server thật.", "mood": "judging", "tt": "Service Locator", "tx": "Controller xin service, không tự new.", "hi": [8, 9, 10, 11, 12], "fp": "auction-client/…/client/service/ClientServiceLocator.java", "rg": "dòng 42–46"}, {"say": "Đây cũng là Strategy: hai cách làm cùng một việc, đổi bằng cấu hình. Chạy bản giả để xem giao diện khi chưa bật server. Lưu ý bản giả chưa có tạo phiên và đóng phiên.", "mood": "roast", "tt": "Strategy: Mock hay Socket", "tx": "Cùng interface AuctionClientService.", "hi": [13, 14, 15, 16], "fp": "auction-client/…/client/service/ClientServiceLocator.java", "rg": "dòng 47–50"}], "nhan": "AuctionManager (server), ClientServiceLocator (client)", "day": "controller lấy service qua Locator, không tự new", "mini": {"on": ["sv.mgr", "cl.svc"], "fr": [], "to": ["cl.ui"], "step": ""}}, "factory": {"t": "Factory & sealed interface", "rows": [{"k": "sep", "s": "ItemCreationSpec.java"}, {"k": "c", "n": 15, "s": "public sealed interface ItemCreationSpec"}, {"k": "c", "n": 16, "s": "        permits ItemCreationSpec.ElectronicsSpec, ItemCreationSpec.ArtSpec,"}, {"k": "c", "n": null, "wn": 16, "s": "            ItemCreationSpec.VehicleSpec {"}, {"k": "sep", "s": "ItemMasterFactory.java"}, {"k": "c", "n": 18, "s": "public ItemMasterFactory() {"}, {"k": "c", "n": 19, "s": "    factories = new EnumMap<>(ItemCategory.class);"}, {"k": "c", "n": 20, "s": "    factories.put(ItemCategory.ELECTRONICS, new ElectronicsFactory());"}, {"k": "c", "n": 21, "s": "    factories.put(ItemCategory.ART, new ArtFactory());"}, {"k": "c", "n": 22, "s": "    factories.put(ItemCategory.VEHICLE, new VehicleFactory());"}, {"k": "c", "n": 23, "s": "}"}, {"k": "c", "n": 25, "s": "public Item create(ItemCreationSpec spec) {"}, {"k": "c", "n": 26, "s": "    Objects.requireNonNull(spec, \"spec không được để trống\");"}, {"k": "c", "n": 27, "s": "    ItemFactory factory = factories.get(spec.category());"}, {"k": "gap"}, {"k": "c", "n": 31, "s": "    return factory.create(spec);"}, {"k": "sep", "s": "ElectronicsFactory.java"}, {"k": "c", "n": 17, "s": "if (!(spec instanceof ItemCreationSpec.ElectronicsSpec e)) {"}, {"k": "gap"}, {"k": "c", "n": 23, "s": "return new Electronics("}], "cues": [{"say": "ItemCreationSpec dòng 15, 16: là sealed interface, chỉ cho đúng ba record là Electronics, Art, Vehicle dùng. Sealed là khóa danh sách, nên trình biên dịch biết hết các loại, switch không bỏ sót.", "mood": "talk", "tt": "sealed + permits", "tx": "Chỉ 3 spec hợp lệ, compiler kiểm hết.", "hi": [1, 2, 3], "fp": "auction-shared/…/shared/contracts/ItemCreationSpec.java", "rg": "dòng 15–16"}, {"say": "ItemMasterFactory dòng 18 đến 23: một bảng ghi mỗi loại hàng dùng nhà máy nào. Thêm loại hàng mới thì thêm một dòng ở đây, không phải sửa chỗ khác.", "mood": "cocky", "tt": "EnumMap category → factory", "tx": "Master factory ủy quyền cho factory con.", "hi": [5, 6, 7, 8, 9, 10], "fp": "auction-server/…/server/item/ItemMasterFactory.java", "rg": "dòng 18–23"}, {"say": "Dòng 25 đến 31: nhận yêu cầu, tìm nhà máy theo loại hàng rồi gọi nhà máy đó tạo. Không có nhà máy thì báo lỗi. Người gọi không cần biết class cụ thể.", "mood": "judging", "tt": "create(spec)", "tx": "Tra theo category, rồi factory.create(spec).", "hi": [11, 12, 13, 15], "fp": "auction-server/…/server/item/ItemMasterFactory.java", "rg": "dòng 25–31"}, {"say": "ElectronicsFactory dòng 17: kiểm tra yêu cầu có đúng là loại Electronics không, đúng thì dùng luôn. Dòng 23: tạo đối tượng Electronics từ các trường. Đây là Factory Method, dùng tính năng của Java 17.", "mood": "roast", "tt": "instanceof pattern", "tx": "if (!(spec instanceof ElectronicsSpec e)).", "hi": [17, 19], "fp": "auction-server/…/server/item/ElectronicsFactory.java", "rg": "dòng 17–23"}], "nhan": "ItemCreationSpec (shared) mô tả sản phẩm cần tạo", "day": "ItemRepository lưu, CREATE_ITEM trả về client", "mini": {"on": ["sv.store", "sh.contract"], "fr": ["sh.contract"], "to": ["sv.boot"], "step": ""}}, "repo": {"t": "Repository & khóa đọc/ghi", "rows": [{"k": "c", "n": 28, "s": "public abstract class FileBackedRepository<T extends Serializable, ID> implements"}, {"k": "c", "n": null, "wn": 28, "s": "    Repository<T, ID> {"}, {"k": "gap"}, {"k": "c", "n": 31, "s": "    private final Map<ID, T> storage = new LinkedHashMap<>();"}, {"k": "c", "n": 32, "s": "    private final ReentrantReadWriteLock rwLock = new ReentrantReadWriteLock();"}, {"k": "c", "n": 33, "s": "    private final Lock readLock = rwLock.readLock();"}, {"k": "c", "n": 34, "s": "    private final Lock writeLock = rwLock.writeLock();"}, {"k": "gap"}, {"k": "c", "n": 59, "s": "        writeLock.lock();"}, {"k": "c", "n": 60, "s": "        try {"}, {"k": "c", "n": 61, "s": "            List<?> saved = persistence.loadData(dataFilePath);"}, {"k": "gap"}, {"k": "c", "n": 71, "s": "                T entity = entityType.cast(raw);"}, {"k": "gap"}, {"k": "c", "n": 73, "s": "                    validateBeforeSave(entity);"}, {"k": "c", "n": 74, "s": "                    put(entity);"}, {"k": "gap"}, {"k": "c", "n": 82, "s": "        } finally {"}, {"k": "c", "n": 83, "s": "            writeLock.unlock();"}], "cues": [{"say": "FileBackedRepository dòng 28: kho lưu trữ dùng chung cho User và Item. Dòng 31: dữ liệu giữ trong bộ nhớ, file chỉ để cất khi tắt máy.", "mood": "talk", "tt": "Repository generic", "tx": "Map trong RAM + file để khôi phục.", "hi": [0, 1, 3], "fp": "auction-server/…/server/persistence/FileBackedRepository.java", "rg": "dòng 28–31"}, {"say": "Dòng 32 đến 34: khóa đọc ghi, tách khóa đọc và khóa ghi. Nhiều luồng đọc cùng lúc được, nhưng ghi thì chỉ một. Hợp với server đọc nhiều ghi ít.", "mood": "cocky", "tt": "ReadWriteLock", "tx": "Đọc song song, ghi độc quyền.", "hi": [4, 5, 6], "fp": "auction-server/…/server/persistence/FileBackedRepository.java", "rg": "dòng 32–34"}, {"say": "Dòng 59 đến 61: nạp dữ liệu lúc khởi động, có khóa ghi. Chỉ chạy một lần nên an toàn, không ai đọc dở dang.", "mood": "judging", "tt": "restore() lúc khởi động", "tx": "writeLock rồi loadData(dataFilePath).", "hi": [8, 9, 10], "fp": "auction-server/…/server/persistence/FileBackedRepository.java", "rg": "dòng 59–61"}, {"say": "Dòng 71 đến 74: duyệt từng bản ghi, sai kiểu hoặc không hợp lệ thì bỏ, hợp lệ mới thêm vào. Dòng 82, 83: luôn mở khóa. Một dòng hỏng cũng không làm sập server.", "mood": "roast", "tt": "Bỏ bản ghi hỏng", "tx": "skipped++; finally mở khóa.", "hi": [12, 14, 15, 17, 18], "fp": "auction-server/…/server/persistence/FileBackedRepository.java", "rg": "dòng 71–83"}], "nhan": "ServerApp tạo UserRepository, ItemRepository…", "day": "AuctionNetworkServer tra cứu qua repository", "mini": {"on": ["sv.store"], "fr": ["sv.boot"], "to": ["sv.net"], "step": ""}}, "nav": {"t": "NavigationManager: chuyển màn", "rows": [{"k": "c", "n": 15, "s": "private static final NavigationManager INSTANCE = new NavigationManager();"}, {"k": "gap"}, {"k": "c", "n": 23, "s": "public static NavigationManager getInstance() {"}, {"k": "c", "n": 24, "s": "    return INSTANCE;"}, {"k": "c", "n": 25, "s": "}"}, {"k": "gap"}, {"k": "c", "n": 44, "s": "    try {"}, {"k": "c", "n": 45, "s": "        FXMLLoader loader = new FXMLLoader(getClass().getResource(fxmlPath));"}, {"k": "c", "n": 46, "s": "        Parent root = loader.load();"}, {"k": "c", "n": 47, "s": "        replaceController(loader.getController());"}, {"k": "c", "n": 48, "s": "        applyScene(root, title, width, height);"}, {"k": "gap"}, {"k": "c", "n": 73, "s": "private void replaceController(Object controller) {"}, {"k": "c", "n": 74, "s": "    dispose();"}, {"k": "c", "n": 75, "s": "    activeController = controller instanceof ViewLifecycle lifecycle ? lifecycle : null;"}, {"k": "c", "n": 76, "s": "}"}, {"k": "c", "n": 78, "s": "public void dispose() {"}, {"k": "c", "n": 79, "s": "    if (activeController != null) {"}, {"k": "c", "n": 80, "s": "        activeController.dispose();"}, {"k": "c", "n": 81, "s": "        activeController = null;"}, {"k": "c", "n": 82, "s": "    }"}], "cues": [{"say": "NavigationManager cũng là Singleton: dòng 15 và 23 đến 25. App chỉ có một cửa sổ, nên chỉ cần một người điều phối chuyển màn hình. Muốn đổi màn thì gọi nó.", "mood": "talk", "tt": "Singleton điều hướng", "tx": "Một Stage, một người điều phối.", "hi": [0, 2, 3, 4], "fp": "auction-client/…/client/navigation/NavigationManager.java", "rg": "dòng 15–25"}, {"say": "Dòng 44 đến 48, navigateTo: nạp file giao diện, lấy màn hình và controller của nó, thay màn cũ, rồi gắn lên cửa sổ. Một hàm làm hết, mỗi màn chỉ khác tên file.", "mood": "cocky", "tt": "Nạp FXML + đổi Scene", "tx": "loader.load(), replaceController, applyScene.", "hi": [6, 7, 8, 9, 10], "fp": "auction-client/…/client/navigation/NavigationManager.java", "rg": "dòng 44–48"}, {"say": "Dòng 73 đến 76: trước khi thay màn mới, gọi dispose để dọn màn cũ. Ví dụ phòng đấu giá hủy đăng ký xem và đóng luồng nền. Không dọn thì bị rò rỉ.", "mood": "judging", "tt": "Dọn màn cũ", "tx": "activeController.dispose() trước khi thay.", "hi": [12, 13, 14, 15], "fp": "auction-client/…/client/navigation/NavigationManager.java", "rg": "dòng 73–76"}, {"say": "Dòng 78 đến 82: dispose dọn controller đang dùng rồi bỏ nó. Tóm lại mỗi lần đổi màn là nạp, thay, dọn.", "mood": "roast", "tt": "dispose()", "tx": "Gọi khi đóng cửa sổ hoặc đổi màn.", "hi": [16, 17, 18, 19, 20], "fp": "auction-client/…/client/navigation/NavigationManager.java", "rg": "dòng 78–82"}], "nhan": "Controller gọi navigateToAuctionList()…", "day": "load FXML, thay Scene, dọn màn cũ", "mini": {"on": ["cl.ui"], "fr": ["cl.ui"], "to": ["cl.ui"], "step": ""}}, "login": {"t": "Đăng nhập, cấm, 1 phiên", "rows": [{"k": "sep", "s": "SocketAuthService.java"}, {"k": "c", "n": 62, "s": "return authenticateWithSession("}, {"k": "c", "n": 63, "s": "        () -> clientManager.getClient().authenticate(trimmedUser, trimmedPass),"}, {"k": "c", "n": 64, "s": "        \"đăng nhập\");"}, {"k": "gap"}, {"k": "c", "n": 106, "s": "                || !session.setSessionIfCurrent(sessionRevision, user,"}, {"k": "c", "n": null, "wn": 106, "s": "                    result.sessionToken())) {"}, {"k": "c", "n": 107, "s": "            throw new AuthenticationException(\"Phiên xác thực đã bị hủy.\");"}, {"k": "c", "n": 108, "s": "        }"}, {"k": "c", "n": 109, "s": "        client.setSessionToken(result.sessionToken());"}, {"k": "sep", "s": "ServerApp.java"}, {"k": "c", "n": 79, "s": "if (banStore.isBanned(user.getId())) {"}, {"k": "c", "n": 80, "s": "    throw new AuthenticationException(\"Tài khoản này đã bị quản trị viên cấm.\");"}, {"k": "c", "n": 81, "s": "}"}, {"k": "c", "n": 82, "s": "String token = sessionRegistry.createSession(user);"}, {"k": "sep", "s": "SessionRegistry.java"}, {"k": "c", "n": 18, "s": "String existing = userSessions.putIfAbsent(user.getId(), token);"}, {"k": "c", "n": 19, "s": "if (existing != null) {"}, {"k": "c", "n": 20, "s": "    throw new AuthenticationException(\"Tài khoản này đang đăng nhập ở một cửa sổ"}, {"k": "c", "n": null, "wn": 20, "s": "        khác.\");"}, {"k": "c", "n": 21, "s": "}"}], "cues": [{"say": "Đăng nhập ngắn hơn bid nhưng đi cùng khuôn. SocketAuthService dòng 62 đến 64: kiểm tên và mật khẩu không rỗng, không có dấu cách, rồi gửi lệnh đăng nhập. Việc này chạy ở luồng nền.", "mood": "talk", "tt": "login → authenticate", "tx": "Kiểm đầu vào rồi gửi LOGIN.", "hi": [1, 2, 3], "fp": "auction-client/…/client/service/SocketAuthService.java", "rg": "dòng 62–64"}, {"say": "Dòng 106 đến 109: sau khi server trả lời, lưu người dùng và token vào UserSession, rồi báo cho client biết token. Nếu người dùng đã hủy trong lúc chờ thì bỏ kết quả.", "mood": "cocky", "tt": "Lưu session có kiểm revision", "tx": "setSessionIfCurrent rồi client.setSessionToken.", "hi": [5, 6, 7, 8, 9], "fp": "auction-client/…/client/service/SocketAuthService.java", "rg": "dòng 106–109"}, {"say": "Phía server, ServerApp dòng 79 đến 82: sau khi kiểm mật khẩu đúng thì kiểm tiếp tài khoản có bị cấm không. Bị cấm thì báo lỗi, không thì tạo phiên đăng nhập. Mới thêm ở bản cuối.", "mood": "judging", "tt": "Verify → kiểm ban → tạo session", "tx": "UserBanStore.isBanned(user.getId()).", "hi": [11, 12, 13, 14], "fp": "auction-server/…/server/ServerApp.java", "rg": "dòng 79–82"}, {"say": "SessionRegistry dòng 18 đến 21: mỗi tài khoản chỉ được một phiên đăng nhập. Nếu đã có thì báo lỗi đang đăng nhập ở cửa sổ khác. Có hai bảng tra, từ token ra người dùng và ngược lại.", "mood": "roast", "tt": "Một tài khoản một phiên", "tx": "putIfAbsent trên userSessions, trùng thì AuthenticationException.", "hi": [16, 17, 18, 19, 20], "fp": "auction-server/…/server/user/SessionRegistry.java", "rg": "dòng 18–21"}], "nhan": "LoginController.onSubmit gọi authService.login", "day": "server: loginHandler ở ServerApp:73-84", "mini": {"on": ["cl.svc", "cl.net", "sv.boot"], "fr": ["cl.ui"], "to": ["sv.boot"], "step": ""}}, "sniping": {"t": "Mới: anti-sniping", "rows": [{"k": "c", "n": 30, "s": "private static final long ANTI_SNIPING_WINDOW_SECONDS = 30L;"}, {"k": "c", "n": 31, "s": "private static final long ANTI_SNIPING_EXTENSION_SECONDS = 30L;"}, {"k": "gap"}, {"k": "c", "n": 39, "s": "private Instant endAt;"}, {"k": "gap"}, {"k": "c", "n": 200, "s": "    applyAntiSniping(now);"}, {"k": "gap"}, {"k": "c", "n": 205, "s": "private void applyAntiSniping(Instant now) {"}, {"k": "c", "n": 206, "s": "    long secondsRemaining = Duration.between(now, endAt).getSeconds();"}, {"k": "c", "n": 207, "s": "    if (secondsRemaining >= 0 && secondsRemaining <= ANTI_SNIPING_WINDOW_SECONDS) {"}, {"k": "c", "n": 208, "s": "        this.endAt = this.endAt.plusSeconds(ANTI_SNIPING_EXTENSION_SECONDS);"}, {"k": "c", "n": 209, "s": "    }"}, {"k": "c", "n": 210, "s": "}"}], "cues": [{"say": "Tính năng mới. Dòng 30, 31: hai con số, 30 giây là khoảng cuối phiên, 30 giây là thời gian cộng thêm. Dòng 39: endAt không còn cố định, vì giờ kết thúc có thể dời.", "mood": "talk", "tt": "Hai hằng số + endAt đổi được", "tx": "WINDOW = 30s, EXTENSION = 30s, endAt không final.", "hi": [0, 1, 3], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 30–39"}, {"say": "Dòng 205 đến 210: tính còn bao nhiêu giây nữa hết giờ. Nếu còn dưới 30 giây thì cộng thêm 30 giây. Dòng 200: gọi ngay sau mỗi bid. Mục đích: không ai chờ giây chót mới nhảy vào bid.", "mood": "cocky", "tt": "Bid trong 30s cuối → +30s", "tx": "secondsRemaining ≤ 30 thì endAt.plusSeconds(30).", "hi": [5, 7, 8, 9, 10, 11, 12], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 200–210"}, {"say": "Thầy hay hỏi hai câu. Một: sao không để số 30 trong file cấu hình? Đáp thật: đang ghi cứng trong code cho gọn. Hai: kéo dài tối đa mấy lần? Hiện không giới hạn. Nói trước điểm yếu thì thầy đỡ bắt.", "mood": "judging", "tt": "Điểm yếu nên tự khai", "tx": "Hằng số hard-code, số lần gia hạn không giới hạn.", "hi": [0, 1], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 30–31"}], "nhan": "recordAcceptedBid:200 sau mỗi bid hợp lệ", "day": "endAt mới đi vào event, client vẽ lại đồng hồ", "mini": {"on": ["sv.mgr"], "fr": ["sv.mgr"], "to": ["sv.net", "cl.ui"], "step": ""}}, "autobid": {"t": "Mới: Auto-bid", "rows": [{"k": "c", "n": 52, "s": "private record AutoBidOrder(UUID bidderId, BigDecimal maxAmount, long sequence)"}, {"k": "c", "n": 53, "s": "        implements Comparable<AutoBidOrder> {"}, {"k": "gap"}, {"k": "c", "n": 56, "s": "        int priceOrder = other.maxAmount.compareTo(this.maxAmount);"}, {"k": "c", "n": 57, "s": "        return priceOrder != 0 ? priceOrder : Long.compare(this.sequence,"}, {"k": "c", "n": null, "wn": 57, "s": "            other.sequence);"}, {"k": "gap"}, {"k": "c", "n": 234, "s": "    AutoBidOrder previous = autoBidOrders.remove(bidderId);"}, {"k": "c", "n": 235, "s": "    if (previous != null) {"}, {"k": "c", "n": 236, "s": "        autoBidQueue.remove(previous);"}, {"k": "c", "n": 237, "s": "    }"}, {"k": "c", "n": 238, "s": "    AutoBidOrder next = new AutoBidOrder(bidderId, maxAmount, ++autoBidSequence);"}, {"k": "c", "n": 239, "s": "    autoBidOrders.put(bidderId, next);"}, {"k": "c", "n": 240, "s": "    autoBidQueue.add(next);"}, {"k": "c", "n": 241, "s": "    return resolveAutoBids();"}, {"k": "gap"}, {"k": "c", "n": 266, "s": "    AutoBidOrder top = autoBidQueue.poll();"}, {"k": "c", "n": 267, "s": "    AutoBidOrder second = autoBidQueue.peek();"}, {"k": "c", "n": 268, "s": "    autoBidQueue.add(top);"}, {"k": "gap"}, {"k": "c", "n": 336, "s": "    results.add(placeBid(new PlaceBidCommand(id, top.bidderId(), target)));"}], "cues": [{"say": "Auto-bid: người dùng nhập giá tối đa, hệ thống tự bid thay. Dòng 52 đến 57: AutoBidOrder là một record ghi lệnh đó. Lệnh có giá tối đa cao hơn đứng trước. Bằng nhau thì ai đăng ký sớm hơn đứng trước.", "mood": "talk", "tt": "AutoBidOrder: record + Comparable", "tx": "Max cao hơn thắng; bằng nhau thì ai đăng ký trước.", "hi": [0, 1, 3, 4, 5], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 52–57"}, {"say": "Dòng 234 đến 241: hàm setAutoBid. Nếu người này đã có lệnh cũ thì xóa đi, tạo lệnh mới, cất vào bảng và vào hàng đợi ưu tiên, rồi chạy tính toán. Đặt lại nghĩa là ghi đè lệnh cũ.", "mood": "cocky", "tt": "Ghi đè lệnh cũ", "tx": "map theo bidder + PriorityQueue theo ưu tiên.", "hi": [7, 8, 9, 10, 11, 12, 13, 14], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 234–241"}, {"say": "Dòng 266 đến 268: lấy ra lệnh mạnh nhất, gọi là top, và nhìn lệnh mạnh thứ hai, gọi là second. Biết hai người đang đấu nhau thì tính được giá cần đẩy tới đâu.", "mood": "judging", "tt": "top và second", "tx": "poll top, peek second, add top lại.", "hi": [16, 17, 18], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 266–268"}, {"say": "Dòng 336: giá mới bằng giá tối đa của người thứ hai cộng một bước giá, nhưng không vượt quá giá tối đa của top. Đoạn if-else ở giữa dài, đừng học thuộc. Chỉ cần nhớ ý: ai đặt tối đa cao hơn thì thắng.", "mood": "roast", "tt": "Nguyên lý, không cần thuộc if", "tx": "Giá = max người thứ hai + bước giá, trần là max của top.", "hi": [20], "fp": "auction-server/…/server/auction/Auction.java", "rg": "dòng 336"}], "nhan": "ANS:391 case SET_AUTO_BID → manager.setAutoBid", "day": "danh sách BidResult về ANS:751, broadcast từng cái", "mini": {"on": ["sv.mgr"], "fr": ["sv.net"], "to": ["sv.mgr", "sv.net"], "step": ""}}, "admin": {"t": "Mới: Admin & quyền", "rows": [{"k": "c", "n": 504, "s": "String token = requiredText(request, \"sessionToken\");"}, {"k": "c", "n": 505, "s": "User user = sessionAuthenticator.apply(token);"}, {"k": "c", "n": 506, "s": "if (user == null) {"}, {"k": "gap"}, {"k": "c", "n": 510, "s": "    if (user.getRole() == allowed) {"}, {"k": "c", "n": 511, "s": "        return user;"}, {"k": "gap"}, {"k": "c", "n": 514, "s": "throw new PermissionDeniedException();"}, {"k": "gap"}, {"k": "c", "n": 535, "s": "requireAuthenticatedActor(request, Role.ADMIN);"}, {"k": "c", "n": 536, "s": "UUID auctionId = parseUuid(payload, \"auctionId\");"}, {"k": "gap"}, {"k": "c", "n": 542, "s": "    boolean deleted = manager.deleteFinishedAuction(auctionId);"}, {"k": "gap"}, {"k": "c", "n": 566, "s": "User actor = requireAuthenticatedActor(request, Role.ADMIN);"}, {"k": "gap"}, {"k": "c", "n": 575, "s": "AdminUserAccount updated = setUserBannedHandler.setBanned(actor, userId,"}, {"k": "c", "n": null, "wn": 575, "s": "    bannedNode.booleanValue());"}, {"k": "c", "n": 576, "s": "return adminUserPayload(updated);"}], "cues": [{"say": "Bản cuối có hàm dùng chung rất hay: requireAuthenticatedActor, dòng 504 đến 514. Nó kiểm đã đăng nhập chưa, rồi kiểm đúng vai trò chưa. Chưa đăng nhập thì lỗi AUTHENTICATION_FAILED, sai vai trò thì PERMISSION_DENIED.", "mood": "talk", "tt": "requireAuthenticatedActor(roles...)", "tx": "Một chỗ duy nhất kiểm đăng nhập và vai trò.", "hi": [0, 1, 2, 4, 5, 7], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 504–514"}, {"say": "Dòng 535 đến 542: xóa phiên chỉ dành cho ADMIN. Khóa phiên lại rồi gọi deleteFinishedAuction. Chỉ phiên đã kết thúc hoặc đã hủy mới xóa được. Phiên đang chạy mà xóa thì báo lỗi.", "mood": "cocky", "tt": "DELETE_AUCTION (ADMIN)", "tx": "Chỉ xóa phiên FINISHED / CANCELED / PAID.", "hi": [9, 10, 12], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 535–542"}, {"say": "Dòng 566, 575, 576: cấm người dùng. Server kiểm là ADMIN rồi giao cho đoạn xử lý trong ServerApp. Đoạn đó không cho cấm admin hay chính mình. Còn lại thì ghi vào danh sách cấm và đá người đó ra khỏi phiên đăng nhập.", "mood": "judging", "tt": "SET_USER_BANNED (ADMIN)", "tx": "Handler ở ServerApp:130-143: ban + invalidate session.", "hi": [14, 16, 17, 18], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 566–576"}, {"say": "Ghép với SessionRegistry: mỗi tài khoản một phiên đăng nhập. Đăng nhập lần hai bị từ chối. Đóng kết nối thì tự đăng xuất. Admin mặc định là admin, mật khẩu admin123. Tài khoản demo khác dùng 123456.", "mood": "roast", "tt": "Một tài khoản, một phiên", "tx": "SessionRegistry.userSessions: putIfAbsent, trùng là ném lỗi.", "hi": [0, 1, 2], "fp": "auction-server/…/server/networking/AuctionNetworkServer.java", "rg": "dòng 504–506"}], "nhan": "AdminController gọi listUsers / setUserBanned / deleteUser", "day": "ServerApp:127-154 xử lý thật, rồi UserBanStore lưu", "mini": {"on": ["sv.net"], "fr": ["cl.ui"], "to": ["sv.net", "sv.store"], "step": ""}}};
+sceneMap();
+sceneJourney();
+codeScene('item');
+codeScene('records');
+codeScene('snapshot');
+codeScene('room');
+codeScene('fxreq');
+codeScene('svc');
+codeScene('netclient');
+codeScene('accept');
+codeScene('dispatch');
+codeScene('placebid');
+codeScene('manager');
+codeScene('auction1');
+codeScene('auction2');
+codeScene('sniping');
+codeScene('autobid');
+codeScene('lifecycle');
+codeScene('broadcast');
+codeScene('scheduler');
+codeScene('persist');
+codeScene('boot');
+codeScene('reader');
+codeScene('event');
+codeScene('uirefresh');
+codeScene('locator');
+codeScene('factory');
+codeScene('repo');
+codeScene('nav');
+codeScene('login');
+codeScene('admin');
+sceneTable();
+sceneTests3();
+sceneGaps3();
+sceneDrill();
+sceneQA1();
+sceneQA2();
+sceneQA3();
+sceneQA4();
+sceneLive1();
+sceneLive2();
+sceneLive3();
+S.forEach((s, k) => { s.idx = k; s.t = (k + 1) + '. ' + s.t.replace(/^\d+\.\s*/, ''); });
+  // Compute absolute timeline & cue target coordinates
+  // AUDIO_DURS để trống: khi mở trang, player tự đo thời lượng các file audio/auction/cue_NNN.mp3 (nếu có)
+  // rồi dựng lại timeline. Không có audio thì chạy theo thời lượng ước tính từ độ dài câu thoại.
+  const AUDIO_DURS = [14.88, 12.74, 16.37, 15.96, 10.32, 10.03, 10.75, 12.0, 13.15, 13.15, 11.59, 13.68, 15.41, 12.43, 13.3, 13.49, 11.28, 12.17, 14.04, 13.27, 10.15, 16.99, 15.36, 12.94, 9.86, 10.92, 13.66, 11.66, 13.49, 15.5, 11.45, 10.2, 13.49, 12.46, 11.42, 10.39];
+  let tot = 0;
+  function buildTimeline() {
+    tot = 0;
+    let globalCueIdx = 0;
+    S.forEach((s, si) => {
+      s.s = tot;
+      s.cs = [];
+      s.c.forEach((l, ci) => {
+        const aIdx = globalCueIdx++;
+        const aDur = AUDIO_DURS[aIdx];
+        const d = aDur ? Math.max(1.8, aDur + 0.35) : Math.max(3.2, 2.0 + l[0].length * 0.052);
+        const spec = l[2] || { x: 840, y: GROUND_Y, st: 'ground', mv: 'naruto' };
+        s.cs.push({
+          s: tot,
+          d,
+          ai: aIdx,
+          audioFile: 'audio/cue_' + String(aIdx).padStart(3, '0') + '.mp3',
+          mood: l[1] || 'talk',
+          localX: spec.x,
+          worldX: si * STAGE_W + spec.x,
+          targetY: spec.y,
+          stance: spec.st || 'ground',
+          move: spec.mv || 'naruto'
+        });
+        tot += d;
+      });
+      s.e = tot;
+    });
+  }
+  buildTimeline();
+  function probeAudioDurations() {
+    const all = [];
+    S.forEach(s => s.cs.forEach(c => all.push(c)));
+    let left = all.length, changed = false, finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (!changed) return;
+      // giữ nguyên vị trí đang xem (cue + giây trong cue) sau khi dựng lại
+      let si = 0, ci = 0;
+      S.forEach((s, k) => { if (t >= s.s) si = k; });
+      S[si].cs.forEach((c, k) => { if (t >= c.s) ci = k; });
+      const lt = t - S[si].cs[ci].s;
+      buildTimeline();
+      const nc = S[si].cs[ci];
+      t = nc.s + Math.min(lt, nc.d - 0.01);
+    };
+    const one = () => { if (--left === 0) finish(); };
+    all.forEach(c => {
+      const au = new Audio();
+      au.preload = 'metadata';
+      au.onloadedmetadata = () => {
+        if (isFinite(au.duration) && au.duration > 0) { AUDIO_DURS[c.ai] = au.duration; changed = true; }
+        one();
+      };
+      au.onerror = one;
+      au.src = c.audioFile;
+    });
+    setTimeout(finish, 6000);
+  }
+
+  // =========================================================================
+  // 5. DETERMINISTIC CHOREOGRAPHY, PARKOUR & CARD GRAVITY ENGINE
+  // =========================================================================
+  function getChoreography(t) {
+    let si = 0;
+    for (let k = 0; k < S.length; k++) {
+      if (t >= S[k].s) si = k;
+    }
+    const sn = S[si];
+    let ci = 0;
+    for (let k = 0; k < sn.cs.length; k++) {
+      if (t >= sn.cs[k].s) ci = k;
+    }
+    const cc = sn.cs[ci];
+    const lt = Math.max(0, t - cc.s);
+
+    let prev = null;
+    if (ci > 0) {
+      const pc = sn.cs[ci - 1];
+      prev = { stage: si, worldX: pc.worldX, localX: pc.localX, targetY: pc.targetY, stance: pc.stance };
+    } else if (si > 0) {
+      const ps = S[si - 1];
+      const pc = ps.cs[ps.cs.length - 1];
+      prev = { stage: si - 1, worldX: pc.worldX, localX: pc.localX, targetY: pc.targetY, stance: pc.stance };
+    } else {
+      prev = { stage: 0, worldX: -50, localX: -50, targetY: GROUND_Y, stance: 'ground' };
+    }
+
+    const baseCamX = si * STAGE_W;
+    let camX = baseCamX;
+    let bugX = cc.worldX;
+    let bugY = cc.targetY;
+    let facing = cc.localX > W * 0.56 ? -1 : 1;
+    let pose = cc.mood;
+    let stance = cc.stance;
+    let squashX = 1, squashY = 1;
+    let spinRot = 0;
+    let landingU = -1;
+    let isMoving = false;
+    let grappleLine = null;
+    let doubleJumpRing = null;
+    let shakeY = 0;
+    let sfxEvent = '';
+    const impacts = [];
+
+    const isCrossStage = si > 0 && ci === 0;
+    const dxTotal = cc.worldX - prev.worldX;
+    const dyTotal = cc.targetY - prev.targetY;
+    const dist = Math.hypot(dxTotal, dyTotal);
+
+    const springSettle = dt => {
+      const osc = Math.exp(-dt * 7.2) * Math.cos(dt * 17) * 0.72;
+      return Math.max(0, 0.3 + osc);
+    };
+
+    const lockToCard = (st, strength) => {
+      if (st === 'hang') bugY += strength * 7.5;
+      else if (st === 'top' || st === 'sit') bugY += strength * 8.5;
+      else if (st === 'wallL') { bugX += strength * 5.5; bugY += strength * 2.2; }
+      else if (st === 'wallR') { bugX -= strength * 5.5; bugY += strength * 2.2; }
+    };
+
+    if (isCrossStage && lt < TRANS_DUR) {
+      isMoving = true;
+      const u = clamp(lt / TRANS_DUR);
+      camX = lerp((si - 1) * STAGE_W, baseCamX, easeInOutCubic(u));
+      facing = 1;
+
+      const divX = (si - 1) * STAGE_W + 1015;
+      if (u < 0.38) {
+        const su = u / 0.38;
+        bugX = lerp(prev.worldX, divX - 75, easeInOutCubic(su));
+        const arc = Math.sin(su * Math.PI) * (prev.targetY < GROUND_Y - 10 ? 32 : 8);
+        bugY = lerp(prev.targetY, GROUND_Y, easeOutCubic(su)) - arc;
+        pose = Math.abs(bugY - GROUND_Y) < 8 ? 'walk' : 'jump';
+        stance = Math.abs(bugY - GROUND_Y) < 8 ? 'ground' : 'air';
+        if (prev.stance !== 'ground' && lt < 0.45) {
+          impacts.push({
+            stage: prev.stage,
+            x: prev.localX,
+            y: prev.targetY,
+            stance: prev.stance,
+            strength: Math.exp(-lt * 8.5) * Math.cos(lt * 18) * 0.45
+          });
+        }
+      } else if (u < 0.80) {
+        const ju = (u - 0.38) / 0.42;
+        bugX = lerp(divX - 75, cc.worldX, easeInOutCubic(ju));
+        const peakY = Math.min(GROUND_Y - 120, cc.targetY - 60);
+        const linearY = lerp(GROUND_Y, cc.targetY, ju);
+        bugY = linearY - Math.sin(ju * Math.PI) * Math.max(46, linearY - peakY);
+        pose = 'jump';
+        stance = 'air';
+        squashX = 0.92;
+        squashY = 1.09;
+        sfxEvent = `pipe_${si}`;
+      } else {
+        const lu = (u - 0.80) / 0.20;
+        bugX = cc.worldX;
+        bugY = cc.targetY;
+        stance = cc.stance;
+        pose = cc.mood;
+        landingU = lu;
+        const sq = Math.sin(lu * Math.PI);
+        squashX = 1 + 0.14 * sq;
+        squashY = 1 - 0.12 * sq;
+        sfxEvent = `land_${si}_${ci}`;
+        if (cc.stance !== 'ground') {
+          const stStr = springSettle(lu * 0.32);
+          impacts.push({ stage: si, x: cc.localX, y: cc.targetY, stance: cc.stance, strength: stStr });
+          lockToCard(cc.stance, stStr);
+        }
+      }
+    } else {
+      const needMove = !isCrossStage && dist > 8;
+      const moveType = cc.move || 'naruto';
+      const moveDur = needMove
+        ? clamp(0.9 + dist / 460, 0.95, 1.55)
+        : 0;
+
+      if (needMove && lt < moveDur) {
+        isMoving = true;
+        const u = clamp(lt / moveDur);
+        facing = dxTotal >= 0 ? 1 : -1;
+
+        if (prev.stance !== 'ground' && lt < 0.4) {
+          impacts.push({
+            stage: prev.stage,
+            x: prev.localX,
+            y: prev.targetY,
+            stance: prev.stance,
+            strength: Math.exp(-lt * 8.5) * Math.cos(lt * 18) * 0.45
+          });
+        }
+
+        if (moveType === 'naruto' && Math.abs(dyTotal) < 16) {
+          bugX = lerp(prev.worldX, cc.worldX, easeInOutCubic(u));
+          bugY = lerp(prev.targetY, cc.targetY, u);
+          pose = 'naruto';
+          stance = cc.stance;
+        } else if (moveType === 'slide' && cc.stance === 'ground') {
+          if (u < 0.42) {
+            const su = u / 0.42;
+            bugX = lerp(prev.worldX, lerp(prev.worldX, cc.worldX, 0.45), easeInOutCubic(su));
+            bugY = lerp(prev.targetY, GROUND_Y, easeOutCubic(su)) - Math.sin(su * Math.PI) * 32;
+            pose = 'jump';
+            stance = 'air';
+          } else {
+            const su = (u - 0.42) / 0.58;
+            bugX = lerp(lerp(prev.worldX, cc.worldX, 0.45), cc.worldX, easeOutCubic(su));
+            bugY = GROUND_Y;
+            pose = 'slide';
+            stance = 'ground';
+            squashX = 1.14;
+            squashY = 0.84;
+          }
+        } else if (moveType === 'grapple') {
+          if (u < 0.24) {
+            const gu = u / 0.24;
+            bugX = prev.worldX;
+            bugY = prev.targetY;
+            pose = 'grapple';
+            stance = prev.stance;
+            grappleLine = {
+              x1: prev.worldX + facing * 12,
+              y1: prev.targetY - 18,
+              x2: lerp(prev.worldX + facing * 12, cc.worldX, easeOutCubic(gu)),
+              y2: lerp(prev.targetY - 18, cc.targetY - 8, easeOutCubic(gu))
+            };
+          } else {
+            const gu = (u - 0.24) / 0.76;
+            bugX = lerp(prev.worldX, cc.worldX, easeInOutCubic(gu));
+            bugY = lerp(prev.targetY, cc.targetY, easeInOutCubic(gu)) + Math.sin(gu * Math.PI) * 18;
+            pose = 'grapple';
+            stance = 'air';
+            if (gu < 0.92) {
+              grappleLine = {
+                x1: bugX + facing * 10,
+                y1: bugY - 18,
+                x2: cc.worldX,
+                y2: cc.targetY - 8
+              };
+            }
+          }
+        } else if (moveType === 'doublejump') {
+          const midX = lerp(prev.worldX, cc.worldX, 0.48);
+          const midY = Math.min(prev.targetY, cc.targetY) - 24;
+          if (u < 0.48) {
+            const ju = u / 0.48;
+            bugX = lerp(prev.worldX, midX, easeInOutCubic(ju));
+            bugY = lerp(prev.targetY, midY, ju) - Math.sin(ju * Math.PI) * 32;
+            pose = 'jump';
+            stance = 'air';
+            sfxEvent = `jump_${si}_${ci}_1`;
+          } else {
+            const ju = (u - 0.48) / 0.52;
+            bugX = lerp(midX, cc.worldX, easeInOutCubic(ju));
+            bugY = lerp(midY, cc.targetY, ju) - Math.sin(ju * Math.PI) * 44;
+            pose = 'jump';
+            stance = 'air';
+            if (ju < 0.45) {
+              doubleJumpRing = { x: midX, y: midY + 4, u: ju / 0.45 };
+            }
+            sfxEvent = `jump_${si}_${ci}_2`;
+          }
+        } else if (moveType === 'flip') {
+          bugX = lerp(prev.worldX, cc.worldX, easeInOutCubic(u));
+          const peakH = clamp(54 + dist * 0.08, 54, 96);
+          bugY = lerp(prev.targetY, cc.targetY, u) - Math.sin(u * Math.PI) * peakH;
+          pose = 'jump';
+          stance = 'air';
+          spinRot = facing * easeInOutCubic(u) * Math.PI * 2;
+          sfxEvent = `jump_${si}_${ci}`;
+        } else {
+          bugX = lerp(prev.worldX, cc.worldX, easeInOutCubic(u));
+          const peakH = clamp(44 + dist * 0.08, 44, 86);
+          bugY = lerp(prev.targetY, cc.targetY, u) - Math.sin(u * Math.PI) * peakH;
+          pose = 'jump';
+          stance = 'air';
+          sfxEvent = `jump_${si}_${ci}`;
+        }
+      } else {
+        const postT = Math.max(0, lt - moveDur);
+        bugX = cc.worldX;
+        bugY = cc.targetY;
+        stance = cc.stance;
+        pose = cc.mood;
+        isMoving = false;
+
+        if (moveDur > 0 && !isCrossStage && postT < 0.28) {
+          landingU = postT / 0.28;
+          const sq = Math.sin(landingU * Math.PI);
+          squashX = 1 + 0.15 * sq;
+          squashY = 1 - 0.13 * sq;
+          sfxEvent = `land_${si}_${ci}`;
+        }
+
+        if (stance === 'wallL') {
+          facing = -1;
+        } else if (stance === 'wallR') {
+          facing = 1;
+        } else {
+          facing = cc.localX > W * 0.56 ? -1 : 1;
+          if (stance === 'ground' && cc.d > 4.6 && postT > 0.7 && postT < 2.6) {
+            const walkU = easeInOutCubic((postT - 0.7) / 1.9);
+            const strollDir = cc.localX > W * 0.5 ? -1 : 1;
+            bugX = clamp(cc.worldX + strollDir * 34 * walkU, si * STAGE_W + 46, si * STAGE_W + W - 46);
+            facing = strollDir;
+            pose = 'walk';
+          } else if (stance === 'ground' && cc.d > 4.6 && postT >= 2.6) {
+            const strollDir = cc.localX > W * 0.5 ? -1 : 1;
+            bugX = clamp(cc.worldX + strollDir * 34, si * STAGE_W + 46, si * STAGE_W + W - 46);
+          }
+        }
+
+        if (cc.stance !== 'ground') {
+          const stStr = moveDur > 0 ? springSettle(postT) : 0.32;
+          const liveLocalX = bugX - si * STAGE_W;
+          impacts.push({ stage: si, x: liveLocalX, y: cc.targetY, stance: cc.stance, strength: stStr });
+          lockToCard(cc.stance, stStr);
+        }
+      }
+    }
+
+    return {
+      si,
+      sn,
+      ci,
+      cc,
+      camX,
+      bugX,
+      bugY,
+      facing,
+      pose,
+      stance,
+      squashX,
+      squashY,
+      spinRot,
+      landingU,
+      isMoving,
+      grappleLine,
+      doubleJumpRing,
+      shakeY,
+      sfxEvent,
+      impacts
+    };
+  }
+
+  // =========================================================================
+  // 6. CLAUDE EDITORIAL PRESENTATION CANVAS & SLIDE DIVIDERS
+  // =========================================================================
+  function drawChapterDivider(dx) {
+    if (dx < -90 || dx > W + 90) return;
+    x.save();
+    x.strokeStyle = 'rgba(217, 119, 87, 0.25)';
+    x.lineWidth = 1.5;
+    x.setLineDash([5, 6]);
+    x.beginPath();
+    x.moveTo(dx, 64);
+    x.lineTo(dx, GROUND_Y - 56);
+    x.stroke();
+    x.setLineDash([]);
+
+    const pw = 38, ph = 52;
+    const py = GROUND_Y - ph;
+    x.fillStyle = '#F4EDE4';
+    x.strokeStyle = '#DFD5C7';
+    x.lineWidth = 1.5;
+    x.beginPath();
+    x.roundRect(dx - pw / 2, py, pw, ph, [4, 4, 0, 0]);
+    x.fill();
+    x.stroke();
+    x.restore();
+  }
+
+  function drawWorldBG(camX, si) {
+    const g = x.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#FAF9F5');
+    g.addColorStop(0.72, '#F6F3EC');
+    g.addColorStop(1, '#EFECE4');
+    x.fillStyle = g;
+    x.fillRect(0, 0, W, H);
+
+    const aura = x.createRadialGradient(W * 0.84, 90, 10, W * 0.84, 90, 340);
+    aura.addColorStop(0, 'rgba(217, 119, 87, 0.08)');
+    aura.addColorStop(1, 'rgba(217, 119, 87, 0)');
+    x.fillStyle = aura;
+    x.fillRect(0, 0, W, GROUND_Y);
+
+    const step = 32;
+    const dotOffX = ((camX * 0.4) % step + step) % step;
+    x.fillStyle = 'rgba(130, 122, 110, 0.14)';
+    for (let gx = -dotOffX; gx < W + step; gx += step) {
+      for (let gy = 68; gy < GROUND_Y - 12; gy += step) {
+        x.beginPath();
+        x.arc(gx, gy, 1.15, 0, Math.PI * 2);
+        x.fill();
+      }
+    }
+
+    for (let k = Math.max(0, si - 1); k <= Math.min(S.length - 1, si + 1); k++) {
+      if (k < S.length - 1) {
+        const divX = k * STAGE_W + 1015 - camX;
+        drawChapterDivider(divX);
+      }
+    }
+
+    const endX = (S.length - 1) * STAGE_W + 900 - camX;
+    if (endX > -60 && endX < W + 60) {
+      x.save();
+      x.strokeStyle = '#DFD6C9';
+      x.lineWidth = 2;
+      x.beginPath();
+      x.moveTo(endX, 170);
+      x.lineTo(endX, GROUND_Y);
+      x.stroke();
+      x.fillStyle = '#D97757';
+      x.fillRect(endX - 6, 158, 12, 12);
+      x.restore();
+    }
+
+    x.fillStyle = '#D9D2C5';
+    x.fillRect(0, GROUND_Y, W, 1.8);
+
+    const tickOff = ((camX % 60) + 60) % 60;
+    x.fillStyle = 'rgba(130, 122, 110, 0.32)';
+    for (let tx = -tickOff; tx < W + 60; tx += 60) {
+      x.fillRect(tx, GROUND_Y + 2, 1.5, 6);
+    }
+  }
+
+  // =========================================================================
+  // 7. CRISP GEOMETRIC CLAUDE MASCOT — FULL ANIMATED MOUTHS + CONTEMPT SUITE
+  // =========================================================================
+  function drawBug(ch, t) {
+    const sx = ch.bugX - ch.camX;
+    const sy = ch.bugY;
+    const pose = ch.pose;
+    const stance = ch.stance;
+    const u = 3.9;
+
+    const activePull = FRAME_ACTIONS.find(a => a.type === 'pull') || null;
+    const activeDraw = !activePull ? (FRAME_ACTIONS.find(a => a.type === 'draw') || null) : null;
+    const dir = activePull
+      ? (activePull.x >= sx ? 1 : -1)
+      : activeDraw
+      ? (activeDraw.x >= sx ? 1 : -1)
+      : ch.facing;
+
+    if (ch.grappleLine) {
+      const gx1 = ch.grappleLine.x1 - ch.camX;
+      const gy1 = ch.grappleLine.y1;
+      const gx2 = ch.grappleLine.x2 - ch.camX;
+      const gy2 = ch.grappleLine.y2;
+      x.save();
+      x.strokeStyle = 'rgba(217, 119, 87, 0.35)';
+      x.lineWidth = 5;
+      x.lineCap = 'round';
+      x.beginPath();
+      x.moveTo(gx1, gy1);
+      x.lineTo(gx2, gy2);
+      x.stroke();
+      x.strokeStyle = '#D97757';
+      x.lineWidth = 2.2;
+      x.stroke();
+      x.fillStyle = '#D97757';
+      x.fillRect(gx2 - 4, gy2 - 4, 8, 8);
+      x.restore();
+    }
+
+    if (ch.doubleJumpRing) {
+      const rx = ch.doubleJumpRing.x - ch.camX;
+      const ry = ch.doubleJumpRing.y;
+      const ru = ch.doubleJumpRing.u;
+      x.save();
+      x.strokeStyle = `rgba(217, 119, 87, ${(0.55 * (1 - ru)).toFixed(2)})`;
+      x.lineWidth = 2.5 * (1 - ru * 0.5);
+      x.beginPath();
+      x.ellipse(rx, ry, 10 + ru * 24, 3 + ru * 7, 0, 0, Math.PI * 2);
+      x.stroke();
+      x.restore();
+    }
+
+    if (activePull && activePull.u < 0.72) {
+      const pu = activePull.u / 0.72;
+      const px = sx + dir * 6;
+      const py = sy - 16;
+      x.save();
+      x.globalAlpha = (1 - pu) * 0.7;
+      x.strokeStyle = '#D97757';
+      x.lineWidth = 2;
+      x.beginPath();
+      x.arc(px, py, 6 + pu * 12, 0, Math.PI * 2);
+      x.stroke();
+      x.restore();
+    } else if (activeDraw) {
+      const shX = sx + dir * 18;
+      const shY = sy - 18;
+      x.save();
+      x.strokeStyle = '#D97757';
+      x.lineWidth = 6.2;
+      x.lineCap = 'square';
+      x.beginPath();
+      x.moveTo(shX, shY);
+      x.lineTo(activeDraw.x, activeDraw.y);
+      x.stroke();
+      x.fillStyle = '#D97757';
+      x.fillRect(activeDraw.x - 4.5, activeDraw.y - 4.5, 9, 9);
+      x.strokeStyle = '#1B1A18';
+      x.lineWidth = 1.4;
+      x.strokeRect(activeDraw.x - 4.5, activeDraw.y - 4.5, 9, 9);
+      x.restore();
+    }
+
+    if (stance === 'ground' || stance === 'top' || stance === 'sit' || stance === 'air') {
+      const shadowY = stance === 'air' ? Math.max(sy, ch.cc.targetY) : sy;
+      const airGap = Math.max(0, shadowY - sy);
+      const shScale = clamp(1 - airGap / 200, 0.25, 1);
+      x.fillStyle = `rgba(31, 30, 29, ${(0.16 * shScale).toFixed(2)})`;
+      x.beginPath();
+      x.ellipse(sx, shadowY + 1, 20 * shScale, 3.8 * shScale, 0, 0, Math.PI * 2);
+      x.fill();
+    }
+
+    if (ch.landingU >= 0 && ch.landingU <= 1) {
+      const lu = ch.landingU;
+      x.fillStyle = `rgba(217, 119, 87, ${(0.28 * (1 - lu)).toFixed(2)})`;
+      x.beginPath();
+      x.arc(sx - 12 - lu * 16, sy - 2, 3.8 * (1 - lu * 0.4), 0, Math.PI * 2);
+      x.arc(sx + 12 + lu * 16, sy - 2, 3.8 * (1 - lu * 0.4), 0, Math.PI * 2);
+      x.fill();
+    }
+
+    if (pose === 'naruto' || pose === 'slide') {
+      x.strokeStyle = 'rgba(217, 119, 87, 0.35)';
+      x.lineWidth = 2;
+      x.lineCap = 'round';
+      for (let s = 0; s < 3; s++) {
+        const su = ((t * 9 + s * 0.33) % 1);
+        const lx = sx - dir * (22 + su * 36);
+        const ly = sy - (pose === 'slide' ? 6 : 10) - s * 8;
+        x.globalAlpha = 0.7 * (1 - su);
+        x.beginPath();
+        x.moveTo(lx, ly);
+        x.lineTo(lx - dir * 18, ly);
+        x.stroke();
+      }
+      x.globalAlpha = 1;
+      for (let d = 0; d < 3; d++) {
+        const du = ((t * 7 + d * 0.33) % 1);
+        const dx = sx - dir * (14 + du * 26);
+        const dy = sy - 2 - du * 8;
+        x.fillStyle = `rgba(180, 165, 148, ${(0.35 * (1 - du)).toFixed(2)})`;
+        x.beginPath();
+        x.arc(dx, dy, 3 + du * 3.5, 0, Math.PI * 2);
+        x.fill();
+      }
+    }
+
+    let anchorOffX = 0, anchorOffY = 0;
+    if (stance === 'hang') {
+      anchorOffY = 9.0 * u;
+    } else if (stance === 'sit') {
+      anchorOffY = 2.4 * u;
+    } else if (stance === 'wallR') {
+      anchorOffX = 6.2 * u;
+      anchorOffY = 5.4 * u;
+    } else if (stance === 'wallL') {
+      anchorOffX = -6.2 * u;
+      anchorOffY = 5.4 * u;
+    } else if (pose === 'slide') {
+      anchorOffY = 1.0 * u;
+    }
+
+    x.save();
+    if (ch.spinRot !== 0) {
+      x.translate(sx + anchorOffX, sy + anchorOffY - 4.5 * u);
+      x.rotate(ch.spinRot);
+      x.translate(0, 4.5 * u);
+    } else {
+      x.translate(sx + anchorOffX, sy + anchorOffY);
+    }
+    const lean =
+      activePull ? dir * 0.1 :
+      pose === 'scorn' || pose === 'cocky' ? -dir * 0.12 :
+      pose === 'ew' ? -dir * 0.15 :
+      pose === 'roast' ? dir * 0.11 :
+      pose === 'judging' ? dir * 0.05 :
+      pose === 'naruto' ? dir * 0.18 :
+      pose === 'walk' ? dir * 0.05 :
+      pose === 'slide' ? -dir * 0.34 :
+      pose === 'grapple' ? dir * 0.15 :
+      pose === 'jump' ? dir * 0.08 : 0;
+    x.rotate(lean);
+    x.scale(dir * ch.squashX, ch.squashY);
+
+    const BODY_W = 10.0 * u;
+    const BODY_H = 5.8 * u;
+    const BODY_X = -5.0 * u;
+    const BODY_Y = -8.4 * u;
+    const LEG_W = 1.25 * u;
+    const LEG_XS = [-3.95 * u, -1.95 * u, 0.7 * u, 2.7 * u];
+
+    let legH = [2.6 * u, 2.6 * u, 2.6 * u, 2.6 * u];
+    if (pose === 'naruto') {
+      const s1 = Math.sin(t * 22);
+      legH = [(2.1 + 0.85 * s1) * u, (2.1 - 0.85 * s1) * u, (2.1 + 0.85 * s1) * u, (2.1 - 0.85 * s1) * u];
+    } else if (pose === 'walk') {
+      const s1 = Math.sin(t * 14);
+      legH = [(2.25 + 0.55 * s1) * u, (2.25 - 0.55 * s1) * u, (2.25 + 0.55 * s1) * u, (2.25 - 0.55 * s1) * u];
+    } else if (pose === 'jump' || pose === 'grapple') {
+      legH = [2.0 * u, 1.8 * u, 2.0 * u, 1.8 * u];
+    } else if (pose === 'slide') {
+      legH = [1.5 * u, 1.9 * u, 2.6 * u, 2.8 * u];
+    } else if (stance === 'hang') {
+      legH = [2.4 * u, 2.3 * u, 2.4 * u, 2.3 * u];
+    } else if (stance === 'sit') {
+      legH = [1.9 * u, 1.9 * u, 2.4 * u, 2.4 * u];
+    } else if (stance === 'wallR' || stance === 'wallL') {
+      legH = [2.4 * u, 1.9 * u, 1.7 * u, 1.5 * u];
+    }
+
+    let armLY = BODY_Y + 2.0 * u;
+    let armRY = BODY_Y + 2.0 * u;
+    let armLAng = 0, armRAng = 0;
+    if (activePull) {
+      armLY = BODY_Y + 1.5 * u;
+      armRY = BODY_Y + 1.1 * u;
+      armLAng = 0.25;
+      armRAng = -0.35;
+    } else if (activeDraw) {
+      armLY = BODY_Y + 2.2 * u;
+      armRY = BODY_Y + 1.4 * u;
+    } else if (stance === 'hang' || pose === 'grapple') {
+      armLY = BODY_Y + 0.4 * u;
+      armRY = BODY_Y + 0.4 * u;
+      armLAng = 0.85;
+      armRAng = -0.85;
+    } else if (stance === 'wallR' || stance === 'wallL') {
+      armLY = BODY_Y + 1.4 * u;
+      armRY = BODY_Y + 2.0 * u;
+    } else if (pose === 'jump' || pose === 'cheer' || pose === 'shock') {
+      armLY = BODY_Y + 0.8 * u;
+      armRY = BODY_Y + 0.8 * u;
+    } else if (pose === 'cocky' || pose === 'roast') {
+      armLY = BODY_Y + 2.6 * u;
+      armRY = BODY_Y + 0.7 * u;
+      armLAng = -0.35;
+      armRAng = -0.65;
+    } else if (pose === 'scorn') {
+      armLY = BODY_Y + 2.5 * u;
+      armRY = BODY_Y + 2.5 * u;
+      armLAng = -0.32;
+      armRAng = 0.32;
+    } else if (pose === 'ew') {
+      armLY = BODY_Y + 1.4 * u;
+      armRY = BODY_Y + 1.1 * u;
+      armLAng = 0.25;
+      armRAng = -0.45;
+    } else if (pose === 'judging') {
+      armLY = BODY_Y + 2.8 * u;
+      armRY = BODY_Y + 1.6 * u;
+      armRAng = -0.15;
+    } else if (pose === 'mock') {
+      armLY = BODY_Y + 2.3 * u;
+      armRY = BODY_Y + 1.3 * u;
+      armRAng = -0.25;
+    } else if (pose === 'disdain') {
+      armLY = BODY_Y + 2.7 * u;
+      armRY = BODY_Y + 2.7 * u;
+      armLAng = -0.12;
+      armRAng = 0.12;
+    } else if (pose === 'cold') {
+      armLY = BODY_Y + 2.9 * u;
+      armRY = BODY_Y + 2.9 * u;
+    } else if (pose === 'walk') {
+      armLY = BODY_Y + 2.1 * u;
+      armRY = BODY_Y + 2.1 * u;
+      armLAng = Math.sin(t * 10) * 0.16;
+      armRAng = -Math.sin(t * 10) * 0.16;
+    } else if (pose === 'naruto') {
+      armLY = BODY_Y + 2.2 * u;
+      armRY = BODY_Y + 2.4 * u;
+      armLAng = 0.28;
+      armRAng = 0.22;
+    }
+
+    const CLAUDE_BODY = '#D97757';
+    const CLAUDE_LIMB = '#D47151';
+
+    x.fillStyle = CLAUDE_LIMB;
+    for (let k = 0; k < 4; k++) {
+      x.fillRect(LEG_XS[k], BODY_Y + BODY_H - 0.5, LEG_W, legH[k] + 0.5);
+    }
+
+    const drawArm = (ax, ay, ang, side) => {
+      x.save();
+      x.translate(ax, ay);
+      x.rotate(ang);
+      x.fillStyle = CLAUDE_BODY;
+      x.fillRect(side < 0 ? -1.9 * u : 0, 0, 1.9 * u, 1.8 * u);
+      x.restore();
+    };
+    drawArm(BODY_X + 0.1, armLY, armLAng, -1);
+    drawArm(BODY_X + BODY_W - 0.1, armRY, armRAng, 1);
+
+    x.fillStyle = CLAUDE_BODY;
+    x.fillRect(BODY_X, BODY_Y, BODY_W, BODY_H);
+
+    x.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    x.fillRect(BODY_X, BODY_Y, BODY_W, 1.4);
+
+    if (pose === 'cold' || pose === 'scorn' || pose === 'roast') {
+      x.fillStyle = 'rgba(24, 23, 22, 0.22)';
+      x.fillRect(BODY_X, BODY_Y, BODY_W, 1.3 * u);
+    }
+
+    const eyeShiftX = (pose === 'naruto' || pose === 'talk' || pose === 'mock' || pose === 'judging' || pose === 'scorn' || pose === 'cocky' || pose === 'roast' || stance === 'wallR' || stance === 'wallL')
+      ? 0.45 * u
+      : 0.2 * u;
+    const eyeY = BODY_Y + 1.35 * u;
+    const eyeS = 1.15 * u;
+    const eyeXs = [-2.9 * u + eyeShiftX, 1.75 * u + eyeShiftX];
+    const blink = (t % 3.8) < 0.11 && (pose === 'talk' || pose === 'idle' || pose === 'naruto');
+
+    if (pose === 'cocky') {
+      x.fillStyle = '#181716';
+      x.fillRect(BODY_X + 0.8 * u, eyeY - 0.15 * u, BODY_W - 1.6 * u, 1.45 * u);
+      x.fillStyle = 'rgba(255, 255, 255, 0.55)';
+      x.fillRect(eyeXs[0] + 0.15 * u, eyeY + 0.15 * u, 0.7 * u, 0.28 * u);
+      x.fillRect(eyeXs[1] + 0.15 * u, eyeY + 0.15 * u, 0.7 * u, 0.28 * u);
+    } else if (pose === 'disdain') {
+      eyeXs.forEach(ex => {
+        x.fillStyle = '#FFFFFF';
+        x.fillRect(ex - 0.15 * u, eyeY + 0.45 * u, eyeS + 0.3 * u, 0.72 * u);
+        x.fillStyle = '#181716';
+        x.fillRect(ex + 0.48 * u, eyeY + 0.48 * u, 0.62 * u, 0.68 * u);
+        x.fillRect(ex - 0.35 * u, eyeY + 0.18 * u, eyeS + 0.7 * u, 0.34 * u);
+      });
+    } else if (pose === 'scorn' || pose === 'roast') {
+      eyeXs.forEach((ex, idx) => {
+        x.fillStyle = '#FFFFFF';
+        x.fillRect(ex - 0.15 * u, eyeY + 0.52 * u, eyeS + 0.35 * u, 0.68 * u);
+        x.fillStyle = '#181716';
+        x.fillRect(ex + 0.3 * u, eyeY + 0.68 * u, 0.52 * u, 0.52 * u);
+        x.strokeStyle = '#181716';
+        x.lineWidth = 2.5;
+        x.lineCap = 'square';
+        x.beginPath();
+        x.moveTo(ex - 0.35 * u, eyeY + (idx === 0 ? 0.15 : 0.42) * u);
+        x.lineTo(ex + eyeS + 0.35 * u, eyeY + (idx === 0 ? 0.42 : 0.15) * u);
+        x.stroke();
+      });
+    } else if (pose === 'ew') {
+      x.strokeStyle = '#181716';
+      x.lineWidth = 2.2;
+      x.lineCap = 'square';
+      x.beginPath();
+      x.moveTo(eyeXs[0], eyeY + 0.15 * u);
+      x.lineTo(eyeXs[0] + eyeS * 0.9, eyeY + 0.58 * u);
+      x.lineTo(eyeXs[0], eyeY + 1.0 * u);
+      x.stroke();
+      x.beginPath();
+      x.moveTo(eyeXs[1] + eyeS, eyeY + 0.15 * u);
+      x.lineTo(eyeXs[1] + eyeS * 0.1, eyeY + 0.58 * u);
+      x.lineTo(eyeXs[1] + eyeS, eyeY + 1.0 * u);
+      x.stroke();
+    } else if (pose === 'judging') {
+      const ex0 = eyeXs[0], ex1 = eyeXs[1];
+      x.fillStyle = '#181716';
+      x.fillRect(ex0 - 0.25 * u, eyeY + 0.42 * u, eyeS + 0.45 * u, 0.45 * u);
+      x.fillRect(ex1 - 0.2 * u, eyeY - 0.62 * u, eyeS + 0.4 * u, 0.3 * u);
+      x.fillStyle = '#FFFFFF';
+      x.fillRect(ex1 - 0.1 * u, eyeY + 0.08 * u, eyeS + 0.2 * u, eyeS * 0.95);
+      x.fillStyle = '#181716';
+      x.fillRect(ex1 + 0.45 * u, eyeY + 0.28 * u, 0.58 * u, 0.62 * u);
+    } else if (pose === 'mock') {
+      const ex0 = eyeXs[0], ex1 = eyeXs[1];
+      x.strokeStyle = '#181716';
+      x.lineWidth = 2.1;
+      x.lineCap = 'square';
+      x.beginPath();
+      x.moveTo(ex0, eyeY + 0.2 * u);
+      x.lineTo(ex0 + eyeS * 0.9, eyeY + 0.58 * u);
+      x.lineTo(ex0, eyeY + 0.95 * u);
+      x.stroke();
+      x.fillStyle = '#181716';
+      x.fillRect(ex1 - 0.15 * u, eyeY - 0.55 * u, eyeS + 0.3 * u, 0.26 * u);
+      x.fillRect(ex1 + 0.15 * u, eyeY + 0.15 * u, eyeS * 0.95, eyeS * 0.9);
+    } else if (pose === 'cold') {
+      x.fillStyle = '#181716';
+      eyeXs.forEach(ex => {
+        x.fillRect(ex - 0.2 * u, eyeY + 0.45 * u, eyeS + 0.4 * u, 0.42 * u);
+      });
+    } else {
+      eyeXs.forEach(ex => {
+        if (blink) {
+          x.fillStyle = '#181716';
+          x.fillRect(ex, eyeY + eyeS * 0.45, eyeS, 0.28 * u);
+        } else {
+          x.fillStyle = '#181716';
+          x.fillRect(ex, eyeY, eyeS, eyeS);
+        }
+      });
+    }
+
+    // Animated talking mouth across EVERY expression
+    const mouthY = BODY_Y + 3.7 * u;
+    const mouthX = eyeShiftX;
+    const talkOsc = ch.isMoving ? 0 : Math.abs(Math.sin(t * 14));
+    if (pose === 'talk') {
+      const openH = (0.28 + talkOsc * 0.62) * u;
+      x.fillStyle = '#181716';
+      x.fillRect(mouthX - 0.6 * u, mouthY, 1.2 * u, openH);
+    } else if (pose === 'cocky' || pose === 'roast') {
+      const openH = (0.42 + talkOsc * 0.5) * u;
+      x.fillStyle = '#181716';
+      x.fillRect(mouthX - 1.1 * u, mouthY - 0.1 * u, 2.2 * u, openH);
+      x.fillStyle = '#FAF9F5';
+      x.fillRect(mouthX - 0.9 * u, mouthY, 1.8 * u, 0.26 * u);
+    } else if (pose === 'scorn') {
+      const openH = (0.26 + talkOsc * 0.44) * u;
+      x.fillStyle = '#181716';
+      x.fillRect(mouthX - 0.9 * u, mouthY + 0.28 * u, 1.3 * u, openH);
+      x.fillRect(mouthX + 0.3 * u, mouthY + 0.06 * u, 0.7 * u, Math.max(0.26 * u, openH * 0.8));
+    } else if (pose === 'ew') {
+      const openH = (0.24 + talkOsc * 0.42) * u;
+      x.fillStyle = '#181716';
+      x.fillRect(mouthX - 1.0 * u, mouthY + 0.32 * u, 0.55 * u, openH);
+      x.fillRect(mouthX - 0.45 * u, mouthY + 0.12 * u, 0.55 * u, openH);
+      x.fillRect(mouthX + 0.1 * u, mouthY + 0.32 * u, 0.55 * u, openH);
+      x.fillRect(mouthX + 0.65 * u, mouthY + 0.12 * u, 0.45 * u, openH);
+    } else if (pose === 'judging') {
+      const openH = (0.24 + talkOsc * 0.46) * u;
+      x.fillStyle = '#181716';
+      x.fillRect(mouthX - 0.35 * u, mouthY + 0.24 * u, 1.2 * u, openH);
+    } else if (pose === 'mock') {
+      const openH = (0.28 + talkOsc * 0.44) * u;
+      x.fillStyle = '#181716';
+      x.fillRect(mouthX - 0.75 * u, mouthY + 0.24 * u, 1.1 * u, openH);
+      x.fillRect(mouthX + 0.25 * u, mouthY + 0.04 * u, 0.7 * u, openH * 0.85);
+      x.fillRect(mouthX + 0.85 * u, mouthY - 0.18 * u, 0.38 * u, 0.3 * u);
+    } else if (pose === 'disdain') {
+      const openH = (0.24 + talkOsc * 0.42) * u;
+      x.fillStyle = '#181716';
+      x.fillRect(mouthX - 0.45 * u, mouthY + 0.3 * u, 1.2 * u, openH);
+      x.fillRect(mouthX - 0.7 * u, mouthY + 0.42 * u, 0.35 * u, 0.24 * u);
+    } else if (pose === 'cold') {
+      const openH = (0.2 + talkOsc * 0.36) * u;
+      x.fillStyle = '#181716';
+      x.fillRect(mouthX - 0.65 * u, mouthY + 0.3 * u, 1.3 * u, openH);
+    }
+
+    x.restore();
+
+    if (
+      !ch.isMoving &&
+      (pose === 'disdain' || pose === 'scorn' || pose === 'ew' || pose === 'judging' ||
+       pose === 'mock' || pose === 'cold' || pose === 'cocky' || pose === 'roast')
+    ) {
+      const bubTxt =
+        pose === 'disdain' ? 'pff' :
+        pose === 'scorn' ? 'phèn' :
+        pose === 'ew' ? 'gớm' :
+        pose === 'judging' ? 'non' :
+        pose === 'mock' ? 'hề' :
+        pose === 'cocky' ? 'trình?' :
+        pose === 'roast' ? 'gà!' : '—';
+      const bubCol =
+        pose === 'ew' || pose === 'roast' ? C.r :
+        pose === 'cold' ? C.b :
+        pose === 'mock' || pose === 'cocky' ? C.o :
+        pose === 'scorn' ? C.v :
+        pose === 'judging' ? C.y : C.n;
+      const bw = bubTxt.length > 4 ? 42 : bubTxt.length > 3 ? 34 : bubTxt.length > 1 ? 28 : 24;
+      const bx = sx + anchorOffX + dir * 30;
+      const by = clamp(sy + anchorOffY - 40, 58, GROUND_Y - 18);
+      x.save();
+      x.shadowColor = 'rgba(31, 30, 29, 0.12)';
+      x.shadowBlur = 8;
+      x.shadowOffsetY = 2;
+      x.fillStyle = '#FFFFFF';
+      x.strokeStyle = bubCol;
+      x.lineWidth = 1.6;
+      x.beginPath();
+      x.roundRect(bx - bw / 2, by - 11, bw, 22, 4);
+      x.fill();
+      x.stroke();
+      x.shadowColor = 'transparent';
+      T(bubTxt, bx, by + 0.5, bubTxt.length > 1 ? 11 : 15, bubCol, 'center');
+      x.restore();
+    }
+  }
+
+  // =========================================================================
+  // 8. BORDERLESS EDITORIAL SLIDE TITLE & COMPACT FLOATING SUBTITLE
+  // =========================================================================
+  function drawHUD(sn) {
+    x.save();
+    x.font = `700 22px ${SERIF}`;
+    x.fillStyle = '#1B1A18';
+    x.textAlign = 'left';
+    x.textBaseline = 'middle';
+    x.fillText(sn.t, 40, 28);
+    x.restore();
+    drawMini(sn);
+  }
+
+  function drawSubtitle(s) {
+    x.save();
+    x.font = `500 15.5px ${FN}`;
+    const maxW = 856;
+    const L = [];
+    let cur = '';
+    s.split(' ').forEach(w => {
+      const next = cur ? cur + ' ' + w : w;
+      if (x.measureText(next).width > maxW && cur) {
+        L.push(cur);
+        cur = w;
+      } else {
+        cur = next;
+      }
+    });
+    if (cur) L.push(cur);
+
+    const lineH = 21;
+    const padY = 8;
+    const h = L.length * lineH + padY * 2;
+    const w = Math.min(904, Math.max(...L.map(l => x.measureText(l).width)) + 40);
+    const X = W / 2 - w / 2;
+    const Y = H - h - 36;
+
+    x.fillStyle = '#D5CEC1';
+    x.beginPath();
+    x.roundRect(X + 3, Y + 3.5, w, h, 5);
+    x.fill();
+
+    x.fillStyle = '#FFFEFA';
+    x.beginPath();
+    x.roundRect(X, Y, w, h, 5);
+    x.fill();
+
+    x.strokeStyle = '#1B1A18';
+    x.lineWidth = 1.8;
+    x.stroke();
+
+    x.fillStyle = '#1B1A18';
+    x.textAlign = 'left';
+    x.textBaseline = 'middle';
+    L.forEach((l, k) => {
+      x.fillText(l, X + 20, Y + padY + lineH / 2 + k * lineH);
+    });
+    x.restore();
+  }
+
+  // =========================================================================
+  // 9. MAIN SCENE & WORLD RENDER PIPELINE
+  // =========================================================================
+  function renderScene(sceneObj, offsetX, currentT) {
+    CURRENT_RENDER_STAGE = sceneObj.idx;
+    let i = -1;
+    sceneObj.cs.forEach((c, k) => {
+      if (currentT >= c.s) i = k;
+    });
+    const cc = sceneObj.cs[Math.max(0, i)];
+    const lt = i < 0 ? 0 : Math.max(0, currentT - cc.s);
+
+    const a = (k, f = 0.95) => (i < k ? 0 : i > k ? 1 : clamp(lt / f));
+    const p = k => (i < k ? 0 : i > k ? 1 : clamp(lt / cc.d));
+
+    x.save();
+    x.translate(offsetX, STAGE_Y_OFF);
+    sceneObj.d(a, p, Math.max(0, i), currentT);
+    x.restore();
+  }
+
+  function draw(t) {
+    const ch = getChoreography(t);
+    FRAME_IMPACTS = ch.impacts;
+    FRAME_ACTIONS = [];
+    CURRENT_CLAUDE = { sx: ch.bugX - ch.camX, sy: ch.bugY, stage: ch.si };
+
+    if (pl && ch.sfxEvent && ch.sfxEvent !== lastTriggerKey) {
+      lastTriggerKey = ch.sfxEvent;
+      const type = ch.sfxEvent.split('_')[0];
+      playSfx(type);
+    }
+    syncVoiceover(t, ch);
+
+    x.setTransform(2, 0, 0, 2, 0, 0);
+    x.save();
+    x.translate(0, ch.shakeY);
+
+    drawWorldBG(ch.camX, ch.si);
+
+    for (let k = Math.max(0, ch.si - 1); k <= Math.min(S.length - 1, ch.si + 1); k++) {
+      const stageOffsetX = k * STAGE_W - ch.camX;
+      if (stageOffsetX > -W - 80 && stageOffsetX < W + 80) {
+        renderScene(S[k], stageOffsetX, t);
+      }
+    }
+
+    drawBug(ch, t);
+
+    x.restore();
+
+    drawHUD(ch.sn);
+    drawSubtitle(ch.sn.c[ch.ci][0]);
+  }
+
+  // =========================================================================
+  // 10. CLEAN PLAYER CONTROLS
+  // =========================================================================
+  let t = 0, pl = false, last = 0, ps = '', mv = performance.now();
+  const voAudio = new Audio();
+  voAudio.preload = 'auto';
+  const nextVoAudio = new Audio();
+  nextVoAudio.preload = 'auto';
+  let lastVoKey = '';
+
+  function syncVoiceover(curT, ch) {
+    if (!pl) {
+      if (!voAudio.paused) voAudio.pause();
+      return;
+    }
+    const key = ch.si + '_' + ch.ci;
+    const cc = ch.sn.cs[ch.ci];
+    if (!cc || !cc.audioFile) return;
+    if (key !== lastVoKey) {
+      lastVoKey = key;
+      const offset = Math.max(0, curT - cc.s);
+      if (offset < cc.d - 0.15) {
+        voAudio.src = cc.audioFile;
+        voAudio.currentTime = offset;
+        voAudio.play().catch(() => {});
+      }
+      let nextCc = ch.sn.cs[ch.ci + 1];
+      if (!nextCc && S[ch.si + 1]) nextCc = S[ch.si + 1].cs[0];
+      if (nextCc && nextCc.audioFile) nextVoAudio.src = nextCc.audioFile;
+    } else if (!voAudio.paused && !voAudio.ended && voAudio.readyState >= 2) {
+      const expectedT = cc.s + voAudio.currentTime;
+      if (Math.abs(t - expectedT) > 0.12) {
+        t = expectedT;
+      }
+    }
+  }
+  const P = document.getElementById('p');
+  const Z = document.getElementById('z');
+  const F = document.getElementById('f');
+  const R2 = document.getElementById('r');
+  const TM = document.getElementById('tm');
+  const bar = document.getElementById('b');
+
+  const ic = {
+    play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 4l14 8-14 8z"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>',
+    max: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6"/></svg>',
+    min: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 3v6H3M15 3v6h6M9 21v-6H3M15 21v-6h6"/></svg>'
+  };
+
+  const fmt = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+
+  function ui() {
+    const k = pl + '|' + !!document.fullscreenElement;
+    if (k !== ps) {
+      ps = k;
+      P.innerHTML = pl ? ic.pause : ic.play;
+      Z.innerHTML = document.fullscreenElement ? ic.min : ic.max;
+    }
+    TM.textContent = fmt(t) + ' / ' + fmt(tot);
+    F.style.width = (t / tot * 100) + '%';
+  }
+
+  P.onclick = () => {
+    ensureAudio();
+    if (!pl && t >= tot - 0.05) t = 0;
+    pl = !pl;
+    if (!pl) {
+      voAudio.pause();
+    } else {
+      lastVoKey = '';
+    }
+    last = performance.now();
+  };
+
+  function sk(e) {
+    const r = R2.getBoundingClientRect();
+    t = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * tot;
+    lastTriggerKey = '';
+    lastVoKey = '';
+    if (!voAudio.paused) voAudio.pause();
+  }
+
+  R2.onpointerdown = e => {
+    sk(e);
+    R2.setPointerCapture(e.pointerId);
+    R2.onpointermove = sk;
+  };
+  R2.onpointerup = () => { R2.onpointermove = null; };
+
+  Z.onclick = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (document.fullscreenEnabled && document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen();
+      }
+    } catch (e) {}
+  };
+
+  ['pointermove', 'pointerdown', 'keydown'].forEach(ev =>
+    addEventListener(ev, () => { mv = performance.now(); })
+  );
+
+  function loop(n) {
+    if (!last) last = n;
+    if (pl) {
+      t += (n - last) / 1000;
+      if (t >= tot) {
+        t = tot - 0.01;
+        pl = false;
+      }
+    }
+    last = n;
+    const hd = pl && n - mv > 2200;
+    bar.classList.toggle('h', hd);
+    document.body.classList.toggle('h', hd);
+    draw(t);
+    ui();
+    requestAnimationFrame(loop);
+  }
+
+  window.onload = () => {
+    probeAudioDurations();
+    last = performance.now();
+    requestAnimationFrame(loop);
+  };
+})();
+</script>
+</body>
+</html>

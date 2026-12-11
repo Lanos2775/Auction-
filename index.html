@@ -144,6 +144,7 @@ header .nv{display:none;font-size:18px}
   <a class="tab" id="tqa" href="#qa">vấn đáp</a>
   <a class="tab" id="tchg" href="#changes">thay đổi</a>
   <a class="tab" id="tflow" href="#flow">luồng</a>
+  <a class="tab" id="tvid" href="#video">video</a>
 </header>
 <div id="stage"></div>
 <div id="tip"></div>
@@ -303,12 +304,15 @@ function showChanges(){
 function showQA(){
   stage.innerHTML='<div class="qa"><div>'+D.qa.map(g=>`<h2>${g.t}</h2>`+g.q.map(x=>`<details><summary>${x.q}</summary><div class="a">${x.a}</div></details>`).join('')).join('')+'</div></div>';
 }
+function showVideo(){
+  stage.innerHTML='<div style="width:100%;height:100%;display:flex;justify-content:center;align-items:center;background:#0d0d0f;overflow:hidden"><iframe src="Video%20du%20an%20Auction.html" title="Video dự án Auction" allow="fullscreen" allowfullscreen style="width:100%;height:100%;border:0;display:block"></iframe></div>';
+}
 /* ---------- routing ---------- */
 function route(){
   const h=decodeURIComponent(location.hash.slice(1));
   const isCard=!!byId[h];
-  back.style.display=isCard||h==='flow'||h==='changes'||h==='qa'?'block':'none';
-  $('#tflow').classList.toggle('on',h==='flow');$('#tchg').classList.toggle('on',h==='changes');$('#tqa').classList.toggle('on',h==='qa');$('#tmap').classList.toggle('on',!isCard&&h!=='flow'&&h!=='changes'&&h!=='qa');
+  back.style.display=isCard||h==='flow'||h==='changes'||h==='qa'||h==='video'?'block':'none';
+  $('#tvid').classList.toggle('on',h==='video');$('#tflow').classList.toggle('on',h==='flow');$('#tchg').classList.toggle('on',h==='changes');$('#tqa').classList.toggle('on',h==='qa');$('#tmap').classList.toggle('on',!isCard&&h!=='flow'&&h!=='changes'&&h!=='qa'&&h!=='video');
   hideTip();
   const sorted=D.cards.slice().sort((a,b)=>a.o-b.o);
   ['prev','next'].forEach(i=>$('#'+i).style.display=isCard?'block':'none');
@@ -317,6 +321,7 @@ function route(){
   else if(h==='flow'){title.textContent='';showFlow()}
   else if(h==='changes'){title.textContent='';showChanges()}
   else if(h==='qa'){title.textContent='';showQA()}
+  else if(h==='video'){title.textContent='';showVideo()}
   else{title.textContent='';if(!mapEl)mapEl=buildMap();stage.replaceChildren(mapEl);stage.insertAdjacentHTML('beforeend','<div id="legend"><span><i class="f"></i>1–'+D.first+' đọc trước</span><span><i></i>'+(D.first+1)+'+ đọc sau</span></div>')}
 }
 back.onclick=()=>{location.hash=''};
